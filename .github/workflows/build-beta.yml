@@ -37,10 +37,10 @@ jobs:
         run: |
           cd native
           npx node-gyp rebuild --arch=arm64
-          cp build/Release/svp_native_engine.node build/svp_arm64.node
+          cp build/Release/svp_native_engine.node /tmp/svp_arm64.node
           npx node-gyp rebuild --arch=x64
-          cp build/Release/svp_native_engine.node build/svp_x64.node
-          lipo -create build/svp_arm64.node build/svp_x64.node -output build/Release/svp_native_engine.node
+          cp build/Release/svp_native_engine.node /tmp/svp_x64.node
+          lipo -create /tmp/svp_arm64.node /tmp/svp_x64.node -output build/Release/svp_native_engine.node
           lipo -info build/Release/svp_native_engine.node
       - run: npm run build:renderer && npm run build:electron
       - run: npx electron-builder --mac --universal --publish never

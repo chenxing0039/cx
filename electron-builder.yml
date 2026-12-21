@@ -34,14 +34,11 @@ mac:
   icon: assets/icon.png
   category: public.app-category.video
   minimumSystemVersion: "10.13.6"
+  x64ArchFiles: "**/svp_native_engine.node"
   extendInfo:
     LSMinimumSystemVersion: "10.13.6"
   target:
-    - target: dmg
-      arch:
-        - universal
-    - target: zip
-      arch:
-        - universal
+    - dmg
+    - zip
 dmg:
-  title: Stage Visual Player 3.0 Beta (Universal)
+  title: Stage Visual Player 3.0 Beta
