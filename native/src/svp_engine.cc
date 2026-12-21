@@ -6,7 +6,7 @@ namespace {
 Napi::Object GetEngineInfo(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
   Napi::Object obj = Napi::Object::New(env);
-  obj.Set("version", "3.0.0-beta.1");
+  obj.Set("version", "3.0.0");
 #if defined(_WIN32)
   obj.Set("backend", "Direct3D 11 / NVDEC");
   obj.Set("maxOutputs", 4);

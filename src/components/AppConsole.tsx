@@ -1,20 +1,39 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import logoImg from '../../assets/icon.png';
 import {
-  BlendMode, CellConfig, ColorAdjust, CueConfig, CueEndAction, DisplayInfo,
-  InspectorTarget, LayerConfig, MediaFolder, MediaItem, PlayMode, ScaleMode,
-  ScreenConfig, ThemeId, createDefaultColor
+  BlendMode,
+  CellConfig,
+  ColorAdjust,
+  createDefaultColor,
+  createDefaultKeying,
+  CueConfig,
+  CueEndAction,
+  DisplayInfo,
+  InspectorTarget,
+  LayerConfig,
+  LED_PITCH_PRESETS,
+  MediaFolder,
+  MediaItem,
+  PlayMode,
+  ScaleMode,
+  ScreenConfig,
+  ThemeId
 } from '../types/svp';
-import { renderLayerContent, renderScreenToCanvas } from '../engine/stageRenderer';
+import {
+  drawTestPattern,
+  getRealStereoDb,
+  pauseAllMediaPools,
+  renderLayerContent
+} from '../engine/stageRenderer';
 import { LtcAudioGenerator } from '../engine/ltcGenerator';
-import { MidiDeviceInfo, MidiManager } from '../engine/midiController';
-import logoUrl from '../../assets/icon.png';
+import { MidiManager } from '../engine/midiController';
 
-const SCALE_MODES: { id: ScaleMode; label: string }[] = [
+const SCALE_MODES: Array<{ id: ScaleMode; label: string }> = [
   { id: 'fit', label: '自适应' },
   { id: 'fill', label: '等比裁切' },
   { id: 'stretch', label: '拉伸填满' }
 ];
-const BLEND_MODES: { id: BlendMode; label: string }[] = [
+const BLEND_MODES: Array<{ id: BlendMode; label: string }> = [
   { id: 'source-over', label: '正常' },
   { id: 'screen', label: '滤色' },
   { id: 'lighter', label: '相加' },
@@ -24,7 +43,7 @@ const BLEND_MODES: { id: BlendMode; label: string }[] = [
   { id: 'soft-light', label: '柔光' },
   { id: 'difference', label: '差值' }
 ];
-const PLAY_MODES: { id: PlayMode; label: string }[] = [
+const PLAY_MODES: Array<{ id: PlayMode; label: string }> = [
   { id: 'loop', label: '循环播放' },
   { id: 'hold_last', label: '结尾暂停最后一帧' },
   { id: 'next_cue', label: '播放下一个Cue' },
@@ -32,7 +51,7 @@ const PLAY_MODES: { id: PlayMode; label: string }[] = [
   { id: 'jump_media', label: '跳转指定媒体' },
   { id: 'stop_end', label: '播放结束停止' }
 ];
-const CUE_END_ACTIONS: { id: CueEndAction; label: string }[] = [
+const CUE_END_ACTIONS: Array<{ id: CueEndAction; label: string }> = [
   { id: 'hold', label: '人工切换 / 保持' },
   { id: 'black', label: '结束后黑屏' },
   { id: 'loop', label: '循环Cue' },
@@ -40,37 +59,59 @@ const CUE_END_ACTIONS: { id: CueEndAction; label: string }[] = [
   { id: 'jump', label: '跳转指定Cue' }
 ];
 const CUE_PALETTE = [
-  '#3b82f6','#2dd4bf','#a855f7','#f59e0b','#f87171','#38bdf8',
-  '#f472b6','#84cc16','#fb923c','#818cf8','#facc15','#22d3ee',
-  '#2563eb','#10b981','#7c3aed','#d97706','#e11d48','#0891b2',
-  '#1d4ed8','#047857','#5b21b6','#92400e','#9f1239','#155e75'
+  '#3898ec', '#34d399', '#a78bfa', '#f59e0b', '#fb7185', '#38bdf8',
+  '#f472b6', '#84cc16', '#fb923c', '#818cf8', '#facc15', '#22d3ee',
+  '#2563eb', '#10b981', '#7c3aed', '#d97706', '#e11d48', '#0891b2'
 ];
 
-const TEST_MEDIA: MediaItem[] = [
-  { id: 't1', name: '综合对位网格 · 十字线 + 安全框', type: 'image', codec: '内置', duration: 0, res: '3840×2160', path: '内置', pattern: 'grid' },
-  { id: 't2', name: '标准色条 (SMPTE)', type: 'image', codec: '内置', duration: 0, res: '3840×2160', path: '内置', pattern: 'bars' },
-  { id: 't3', name: '纯白 / 灰阶连续渐变', type: 'image', codec: '内置', duration: 0, res: '3840×2160', path: '内置', pattern: 'gray' },
-  { id: 't4', name: '屏幕编号 · 方向校准', type: 'image', codec: '内置', duration: 0, res: '3840×2160', path: '内置', pattern: 'screenid' },
-  { id: 't5', name: '左右声道 · 左440Hz / 右880Hz', type: 'audio', codec: 'PCM', duration: 60, res: '48kHz', path: '内置', pattern: 'audio' }
+const INITIAL_TEST_MEDIA: MediaItem[] = [
+  { id: 't1', name: '十字线 + 安全框', type: 'image', codec: '', duration: 0, res: '3840×2160', path: '', hasAudio: false, pattern: 'grid', params: { safePct: 86, lineWidth: 2, gridStep: 128, lineColor: '#38bdf8' } },
+  { id: 't2', name: '标准色条 (SMPTE)', type: 'image', codec: '', duration: 0, res: '3840×2160', path: '', hasAudio: false, pattern: 'bars', params: {} },
+  { id: 't3', name: '灰阶测试', type: 'image', codec: '', duration: 0, res: '3840×2160', path: '', hasAudio: false, pattern: 'grayscale', params: { steps: 16 } },
+  { id: 't4', name: '纯色画面', type: 'image', codec: '', duration: 0, res: '3840×2160', path: '', hasAudio: false, pattern: 'solid', params: { color: '#ffffff' } },
+  { id: 't5', name: '屏幕编号 · 方向校准', type: 'image', codec: '', duration: 0, res: '3840×2160', path: '', hasAudio: false, pattern: 'screenid', params: { screenNum: 1, prefix: 'SCREEN', fontScale: 100 } },
+  { id: 't7', name: '频闪同步测试', type: 'video', codec: '', duration: 60, res: '3840×2160', path: '', hasAudio: false, pattern: 'strobe', params: { freq: 4.0, duty: 50, color: '#ffffff', bgColor: '#000000' } },
+  { id: 't8', name: '雷达扫描', type: 'video', codec: '', duration: 60, res: '3840×2160', path: '', hasAudio: false, pattern: 'radar', params: { direction: 'sector', speed: 0.45, trail: 58, color: '#22d3ee' } },
+  { id: 't9', name: '动态呼吸渐变', type: 'video', codec: '', duration: 60, res: '3840×2160', path: '', hasAudio: false, pattern: 'breathe', params: { speed: 0.35, depth: 22, colors: ['#0ea5e9', '#6366f1', '#ec4899', '#f59e0b', '#10b981'] } },
+  { id: 't6', name: '左右声道 · 440Hz / 880Hz', type: 'audio', codec: 'PCM', duration: 60, res: '48kHz', path: '', hasAudio: true, pattern: 'audio', params: {} }
 ];
 
-const fmtHMS = (sec: number) => {
+const DEFAULT_LAYOUT = { leftW: 264, rightW: 342, stagePct: 52, pvwH: 215 };
+
+function fmtHMS(sec: number): string {
   const s = Math.max(0, Math.floor(sec));
   return `${String(Math.floor(s / 3600)).padStart(2, '0')}:${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
-};
-const fmtMS = (sec: number) => {
+}
+function fmtMS(sec: number): string {
   const s = Math.max(0, Math.floor(sec));
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
-};
+}
 
-function makeCell(media: MediaItem, defaultCueId: string, defaultMediaId: string): CellConfig {
+function createInitialLayers(): LayerConfig[] {
+  return [
+    { id: 'l1', name: 'Layer 1 (左)', kind: 'video', color: '#3898ec', x: 0, y: 0, w: 1920, h: 1080, rotation: 0, opacity: 100, blendMode: 'source-over', scaleMode: 'fit', visible: true, showLabel: true, showCoords: true, locked: false, muted: false, volume: 100, screenId: 'none', lockAspect: false, lockedRatio: 16 / 9, feather: { top: 0, bottom: 0, left: 0, right: 0 }, keying: createDefaultKeying(), elapsed: 0 },
+    { id: 'l2', name: 'Layer 2 (中)', kind: 'video', color: '#34d399', x: 1920, y: 0, w: 1920, h: 1080, rotation: 0, opacity: 100, blendMode: 'source-over', scaleMode: 'fit', visible: true, showLabel: true, showCoords: true, locked: false, muted: false, volume: 100, screenId: 'none', lockAspect: false, lockedRatio: 16 / 9, feather: { top: 0, bottom: 0, left: 0, right: 0 }, keying: createDefaultKeying(), elapsed: 0 },
+    { id: 'l3', name: 'Layer 3 (右)', kind: 'video', color: '#a78bfa', x: 3840, y: 0, w: 1920, h: 1080, rotation: 0, opacity: 100, blendMode: 'source-over', scaleMode: 'fit', visible: true, showLabel: true, showCoords: true, locked: false, muted: false, volume: 100, screenId: 'none', lockAspect: false, lockedRatio: 16 / 9, feather: { top: 0, bottom: 0, left: 0, right: 0 }, keying: createDefaultKeying(), elapsed: 0 },
+    { id: 'a1', name: 'Audio 1', kind: 'audio', color: '#f59e0b', x: 0, y: 0, w: 0, h: 0, rotation: 0, opacity: 100, blendMode: 'source-over', scaleMode: 'fit', visible: true, showLabel: true, showCoords: false, locked: false, muted: false, volume: 85, screenId: 'none', lockAspect: false, lockedRatio: 1, feather: { top: 0, bottom: 0, left: 0, right: 0 }, keying: createDefaultKeying(), elapsed: 0 }
+  ];
+}
+
+function createInitialCues(): CueConfig[] {
+  return [
+    { id: 'c1', title: 'Cue 01', name: '开场视觉', section: '主演出', tc: '01:00:00:00', ltcEnabled: false, fadeIn: 0.5, fadeOut: 0.5, endAction: 'hold', jumpTargetCueId: 'c2', hotkey: '1', midi: '未设置', duration: 60, elapsed: 0, mode: 'PLAY', color: '#3898ec', note: '', notes: [] },
+    { id: 'c2', title: 'Cue 02', name: '主舞台演出', section: '主演出', tc: '01:05:00:00', ltcEnabled: false, fadeIn: 0.5, fadeOut: 0.5, endAction: 'hold', jumpTargetCueId: 'c3', hotkey: '2', midi: '未设置', duration: 90, elapsed: 0, mode: 'PLAY', color: '#34d399', note: '', notes: [] },
+    { id: 'c3', title: 'Cue 03', name: '谢幕循环', section: '主演出', tc: '01:15:00:00', ltcEnabled: false, fadeIn: 0.5, fadeOut: 0.5, endAction: 'loop', jumpTargetCueId: 'c1', hotkey: '3', midi: '未设置', duration: 120, elapsed: 0, mode: 'LOOP', color: '#a78bfa', note: '', notes: [] }
+  ];
+}
+
+function createCellData(media: MediaItem, defaultCueId: string): CellConfig {
   return {
     mediaId: media.id,
     inPoint: 0,
     outPoint: media.duration || 60,
     playMode: 'hold_last',
     jumpTargetCueId: defaultCueId,
-    jumpTargetMediaId: defaultMediaId,
+    jumpTargetMediaId: media.id,
     speed: 1,
     scaleMode: 'fit',
     blendMode: 'source-over',
@@ -79,370 +120,313 @@ function makeCell(media: MediaItem, defaultCueId: string, defaultMediaId: string
     color: createDefaultColor(),
     crop: { top: 0, bottom: 0, left: 0, right: 0 },
     feather: { top: 0, bottom: 0, left: 0, right: 0 },
-    keying: { enabled: false, mode: 'chroma', color: '#00ff00', tolerance: 25, softness: 10 }
+    keying: createDefaultKeying()
   };
 }
 
-// Smooth Param Row (Slider + Manual Number Input + Mouse Wheel + 1-Click Reset)
-const ParamRow: React.FC<{
-  label: string; value: number; min: number; max: number; step?: number; unit?: string; defVal: number;
-  onChange: (v: number) => void;
-}> = ({ label, value, min, max, step = 1, unit = '%', defVal, onChange }) => {
-  const clamp = (v: number) => Math.max(min, Math.min(max, v));
-  const onWheel = (e: React.WheelEvent) => {
-    e.preventDefault();
-    const next = Math.round((value + (e.deltaY < 0 ? step : -step)) * 100) / 100;
-    onChange(clamp(next));
-  };
-  return (
-    <div className="flex items-center gap-1.5">
-      <span className="w-12 text-[11px] shrink-0 truncate" style={{ color: 'var(--text-secondary)' }}>{label}</span>
-      <input
-        type="range" min={min} max={max} step={step} value={value}
-        onChange={(e) => onChange(clamp(Number(e.target.value)))}
-        onWheel={onWheel}
-        className="pro-slider flex-1"
-      />
-      <input
-        type="number" min={min} max={max} step={step} value={value}
-        onChange={(e) => { const n = Number(e.target.value); if (!Number.isNaN(n)) onChange(clamp(n)); }}
-        onWheel={onWheel}
-        className="pro-num w-14"
-      />
-      <span className="text-[10px] w-3" style={{ color: 'var(--text-muted)' }}>{unit}</span>
-      <button onClick={() => onChange(defVal)} className="w-5 h-5 pro-btn text-[10px] flex items-center justify-center shrink-0">↺</button>
-    </div>
-  );
-};
-
 export const AppConsole: React.FC = () => {
-  const [inWorkspace, setInWorkspace] = useState(false);
-  const [platform, setPlatform] = useState<'win32' | 'darwin'>('win32');
+  const [showStartup, setShowStartup] = useState(true);
+  const [platform, setPlatform] = useState<string>('win32');
   const [displays, setDisplays] = useState<DisplayInfo[]>([]);
+  const [projectPath, setProjectPath] = useState<string | null>(null);
+  const [projectName, setProjectName] = useState('未命名演出工程');
+
+  // Theme & Layout
   const [theme, setTheme] = useState<ThemeId>('studio');
   const [lang, setLang] = useState('zh-CN');
-  const [projectName, setProjectName] = useState('未命名工程');
-  const [projectPath, setProjectPath] = useState<string | null>(null);
+  const [autosaveMin, setAutosaveMin] = useState(5);
+  const [endingAlert, setEndingAlert] = useState(true);
+  const [layout, setLayout] = useState(() => {
+    try {
+      const raw = localStorage.getItem('svp_3_layout');
+      if (raw) return { ...DEFAULT_LAYOUT, ...JSON.parse(raw) };
+    } catch { /* ignore */ }
+    return DEFAULT_LAYOUT;
+  });
 
-  // Controls & Safety
+  // Top Controls
   const [hotkeyArmed, setHotkeyArmed] = useState(false);
   const [showLock, setShowLock] = useState(false);
+  const [backupRole, setBackupRole] = useState<'master' | 'backup' | 'off'>('off');
+  const [backupIp, setBackupIp] = useState('192.168.10.22');
+  const [backupPort, setBackupPort] = useState(9420);
   const [hold, setHold] = useState(false);
   const [blackout, setBlackout] = useState(false);
   const [masterBrightness, setMasterBrightness] = useState(100);
   const [masterVolume, setMasterVolume] = useState(100);
-  const [endingAlert, setEndingAlert] = useState(true);
-  const [autoSaveMin, setAutoSaveMin] = useState(5);
-  const [outputActive, setOutputActive] = useState(false);
+  const [outputsActive, setOutputsActive] = useState(false);
 
-  // Backup sync (Windows)
-  const [backupRole, setBackupRole] = useState<'master' | 'backup' | 'off'>('off');
-  const [backupIp, setBackupIp] = useState('192.168.10.22');
-  const [backupPort, setBackupPort] = useState(9420);
+  // Countdown Card
+  const [cdLeft, setCdLeft] = useState(10);
+  const [cdColors, setCdColors] = useState({ normal: '#eceef2', warn: '#fbbf24', urgent: '#ef4444', border: '#d93870' });
+  const [cdPopoverOpen, setCdPopoverOpen] = useState(false);
 
-  // Panels visibility (View menu)
-  const [panels, setPanels] = useState({ inspector: true, cuelist: true, status: true });
+  // Panels & Modals
+  const [panels, setPanels] = useState({ preview: true, inspector: true, cuelist: true, status: true });
   const [rightTab, setRightTab] = useState<'inspector' | 'cuelist' | 'status'>('inspector');
-  const [inspectorTarget, setInspectorTarget] = useState<InspectorTarget>('cell');
-
-  // Menus & Modals
   const [openMenu, setOpenMenu] = useState<string | null>(null);
-  const [modal, setModal] = useState<null | 'prefs' | 'tc' | 'ltc' | 'backup'>(null);
+  const [modal, setModal] = useState<'none' | 'prefs' | 'tc' | 'ltc' | 'backup'>('none');
   const [prefTab, setPrefTab] = useState<'general' | 'audio' | 'midi'>('general');
-  const [cdPopover, setCdPopover] = useState(false);
-  const [cdColors, setCdColors] = useState({ normal: '#34d399', warn: '#fbbf24', urgent: '#f97316', border: '#d92672' });
-  const [cdLeft, setCdLeft] = useState(8);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Stage state
-  const [stageMode, setStageMode] = useState<'layer' | 'screen'>('layer');
+  // Stage 2D Camera & Mode
+  const [stageMode, setStageMode] = useState<'screen' | 'layer'>('layer');
   const [screenLocked, setScreenLocked] = useState(false);
   const [snapEnabled, setSnapEnabled] = useState(true);
-  const [stageScale, setStageScale] = useState(0.11);
-  const [screens, setScreens] = useState<ScreenConfig[]>([
-    { id: 's1', name: 'Screen 1', x: 0, y: 0, w: 3840, h: 2160, displayId: null, outputLabel: '未分配', showLabel: true, color: createDefaultColor() },
-    { id: 's2', name: 'Screen 2', x: 3840, y: 0, w: 1920, h: 1080, displayId: null, outputLabel: '未分配', showLabel: true, color: createDefaultColor() }
-  ]);
-  const [selectedScreenIdx, setSelectedScreenIdx] = useState(0);
+  const camRef = useRef({ scale: 0.11, panX: 44, panY: 56 });
+  const [zoomLabel, setZoomLabel] = useState('11%');
+  const snapLinesRef = useRef<Array<{ axis: 'x' | 'y'; pos: number; kind: string }>>([]);
 
-  // Media Library
+  // Core Show Data
+  const [pages, setPages] = useState([{ id: 'p1', name: 'Run Show 01' }]);
+  const [activePageIdx, setActivePageIdx] = useState(0);
+  const [screens, setScreens] = useState<ScreenConfig[]>([]);
+  const [layers, setLayers] = useState<LayerConfig[]>(createInitialLayers);
+  const [cues, setCues] = useState<CueConfig[]>(createInitialCues);
+  const [cells, setCells] = useState<Record<string, CellConfig>>({});
+  const [testMedia, setTestMedia] = useState<MediaItem[]>(INITIAL_TEST_MEDIA);
+  const [mediaFolders, setMediaFolders] = useState<MediaFolder[]>([{ id: 'f_main', name: '工程素材', open: true }]);
+  const [userMedia, setUserMedia] = useState<MediaItem[]>([]);
+  const [testOpen, setTestOpen] = useState(true);
   const [mediaFilter, setMediaFilter] = useState<'all' | 'video' | 'image' | 'audio'>('all');
-  const [folders, setFolders] = useState<MediaFolder[]>([
-    { id: 'f_main', name: '工程素材', open: true }
-  ]);
-  const [userMedia, setUserMedia] = useState<MediaItem[]>([
-    { id: 'm1', folderId: 'f_main', name: '01_开场视觉_4K.mov', type: 'video', codec: 'HAP Q', duration: 60, res: '3840×2160', path: '', colorA: '#0284c7', colorB: '#0f172a' },
-    { id: 'm2', folderId: 'f_main', name: '02_主视觉循环_4K.mp4', type: 'video', codec: 'HEVC', duration: 90, res: '3840×2160', path: '', colorA: '#6d28d9', colorB: '#120d24' },
-    { id: 'm3', folderId: 'f_main', name: '03_前景粒子_Alpha.mov', type: 'video', codec: 'HAP Alpha', duration: 120, res: '1920×1080', path: '', colorA: '#be185d', colorB: '#1f0b18' }
-  ]);
-  const [selectedMediaId, setSelectedMediaId] = useState<string | null>('m1');
+  const [mediaSearch, setMediaSearch] = useState('');
+  const [selectedMediaIds, setSelectedMediaIds] = useState<Set<string>>(new Set());
+  const [selectedMediaId, setSelectedMediaId] = useState<string>('');
+  const [flashMediaId, setFlashMediaId] = useState<string | null>(null);
 
-  // Layers & Cues & Cells
-  const [layers, setLayers] = useState<LayerConfig[]>([
-    { id: 'l1', name: 'Layer 1', kind: 'video', color: '#3b82f6', x: 0, y: 0, w: 3840, h: 2160, rotation: 0, opacity: 100, blendMode: 'source-over', scaleMode: 'fit', visible: true, locked: false, muted: false, volume: 100, screenId: 's1', lockAspect: false, lockedRatio: 16 / 9, feather: { top: 0, bottom: 0, left: 0, right: 0 }, keying: { enabled: false, mode: 'chroma', color: '#00ff00', tolerance: 25, softness: 10 }, elapsed: 0 },
-    { id: 'l2', name: 'Layer 2', kind: 'video', color: '#10b981', x: 960, y: 540, w: 1920, h: 1080, rotation: 0, opacity: 90, blendMode: 'screen', scaleMode: 'fill', visible: true, locked: false, muted: false, volume: 100, screenId: 's1', lockAspect: false, lockedRatio: 16 / 9, feather: { top: 0, bottom: 0, left: 0, right: 0 }, keying: { enabled: false, mode: 'chroma', color: '#00ff00', tolerance: 25, softness: 10 }, elapsed: 0 },
-    { id: 'a1', name: 'Audio 1', kind: 'audio', color: '#a855f7', x: 0, y: 0, w: 0, h: 0, rotation: 0, opacity: 100, blendMode: 'source-over', scaleMode: 'fit', visible: true, locked: false, muted: false, volume: 100, screenId: 'none', lockAspect: false, lockedRatio: 1, feather: { top: 0, bottom: 0, left: 0, right: 0 }, keying: { enabled: false, mode: 'chroma', color: '#00ff00', tolerance: 25, softness: 10 }, elapsed: 0 }
-  ]);
-  const [cues, setCues] = useState<CueConfig[]>([
-    { id: 'c1', title: 'Cue 01', name: '开场视觉', section: '01_Opening', tc: '01:00:00:00', ltcEnabled: false, fadeIn: 0.5, fadeOut: 0.5, endAction: 'hold', hotkey: '1', midi: '未设置', duration: 60, elapsed: 0, mode: 'PLAY', color: '#38bdf8', note: '', notes: [{ t: 15, text: '主视觉切亮' }] },
-    { id: 'c2', title: 'Cue 02', name: '主舞台演出', section: '02_Show', tc: '01:05:00:00', ltcEnabled: true, fadeIn: 0.5, fadeOut: 0.5, endAction: 'hold', hotkey: '2', midi: '未设置', duration: 90, elapsed: 0, mode: 'PLAY', color: '#a855f7', note: '', notes: [{ t: 30, text: '副歌灯光切蓝紫' }] },
-    { id: 'c3', title: 'Cue 03', name: '谢幕循环', section: '03_Ending', tc: '01:15:00:00', ltcEnabled: false, fadeIn: 0.5, fadeOut: 0.5, endAction: 'loop', hotkey: '3', midi: '未设置', duration: 120, elapsed: 0, mode: 'LOOP', color: '#10b981', note: '', notes: [] }
-  ]);
-  const [cells, setCells] = useState<Record<string, CellConfig>>(() => ({
-    l1_c1: makeCell({ id: 'm1', name: '01_开场视觉_4K.mov', type: 'video', codec: 'HAP Q', duration: 60, res: '3840×2160', path: '' }, 'c1', 'm1'),
-    l1_c2: makeCell({ id: 'm2', name: '02_主视觉循环_4K.mp4', type: 'video', codec: 'HEVC', duration: 90, res: '3840×2160', path: '' }, 'c2', 'm2'),
-    l2_c2: makeCell({ id: 'm3', name: '03_前景粒子_Alpha.mov', type: 'video', codec: 'HAP Alpha', duration: 120, res: '1920×1080', path: '' }, 'c2', 'm3')
-  }));
-
+  // Selection & Playback
+  const [inspectorTarget, setInspectorTarget] = useState<InspectorTarget>('layer');
   const [selectedLayerIdx, setSelectedLayerIdx] = useState(0);
+  const [selectedScreenIdx, setSelectedScreenIdx] = useState(-1);
   const [selectedCueIdx, setSelectedCueIdx] = useState(0);
   const [selectedCell, setSelectedCell] = useState({ layerIdx: 0, cueIdx: 0 });
   const [activeCueIdx, setActiveCueIdx] = useState(0);
-  const [cuelistCursorIdx, setCuelistCursorIdx] = useState(0);
-  const [isPlaying, setIsPlaying] = useState(false);
+  const [playState, setPlayState] = useState<'playing' | 'paused' | 'stopped'>('stopped');
   const [playbackSync, setPlaybackSync] = useState(true);
-  const [clipboard, setClipboard] = useState<{ kind: 'cell'; data: CellConfig } | { kind: 'cue'; cue: CueConfig; colCells: Record<string, CellConfig> } | null>(null);
+  const transitionRef = useRef<{ fromCueIdx: number; toCueIdx: number; startTs: number; durationMs: number } | null>(null);
 
-  // Context Menus
-  const [cueCtx, setCueCtx] = useState<{ x: number; y: number; cIdx: number } | null>(null);
-  const [mediaCtx, setMediaCtx] = useState<{ x: number; y: number; mediaId: string | null; folderId: string | null } | null>(null);
+  // Silent Preview Monitor (PVW)
+  const [preview, setPreview] = useState<{ mode: 'cue' | 'media'; cueIdx: number; layerIdx: number; mediaId: string; locked: boolean; playing: boolean }>({
+    mode: 'cue', cueIdx: 0, layerIdx: -1, mediaId: '', locked: false, playing: true
+  });
+  const previewElapsedRef = useRef(0);
+  const [pvwTimeDisplay, setPvwTimeDisplay] = useState('00:00');
 
-  // Real LTC & MIDI
-  const ltcRef = useRef<LtcAudioGenerator>(new LtcAudioGenerator());
-  const midiRef = useRef<MidiManager>(new MidiManager());
+  // Accordion states (ALL collapsed by default!)
+  const [acc, setAcc] = useState<Record<string, boolean>>({
+    color: false, crop: false, feather: false, keying: false,
+    lFeather: false, lKeying: false, sColor: false, sLed: true, cuePalette: false
+  });
+  const toggleAcc = (k: string) => setAcc((prev) => ({ ...prev, [k]: !prev[k] }));
+
+  // Clipboard & Context Menus
+  const clipboardCellRef = useRef<CellConfig | null>(null);
+  const clipboardCueRef = useRef<{ cue: CueConfig; cells: Record<string, CellConfig> } | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ kind: 'media' | 'folder' | 'mediaBlank' | 'cue' | 'cell' | 'stageScreen' | 'stageLayer'; x: number; y: number; id?: string; lIdx?: number; cIdx?: number; sIdx?: number } | null>(null);
+
+  // Timecode & MIDI
+  const ltcGenRef = useRef<LtcAudioGenerator | null>(null);
+  const midiRef = useRef<MidiManager | null>(null);
   const [ltcRunning, setLtcRunning] = useState(false);
-  const [ltcFps, setLtcFps] = useState(25);
   const [ltcDisplay, setLtcDisplay] = useState('01:00:00:00');
-  const [extTcDisplay, setExtTcDisplay] = useState('10:04:18:00');
-  const [midiDevices, setMidiDevices] = useState<MidiDeviceInfo[]>([]);
+  const [extTc, setExtTc] = useState('10:00:00:00');
+  const [midiDevices, setMidiDevices] = useState<string[]>([]);
 
+  // Live DOM Refs (for 60fps canvas + in-place VU meter without React re-render lag)
   const stageCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const trackRef = useRef<HTMLDivElement | null>(null);
-  const snapLinesRef = useRef<Array<{ axis: 'x' | 'y'; pos: number; kind: 'edge' | 'center' }>>([]);
-  const allMedia = useMemo(() => [...TEST_MEDIA, ...userMedia], [userMedia]);
+  const pvwCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const miniThumbRef = useRef<HTMLCanvasElement | null>(null);
+  const vuMaskLRef = useRef<HTMLDivElement | null>(null);
+  const vuMaskRRef = useRef<HTMLDivElement | null>(null);
+  const vuPeakRef = useRef<HTMLDivElement | null>(null);
+  const cdMeterLRef = useRef<HTMLDivElement | null>(null);
+  const cdMeterRRef = useRef<HTMLDivElement | null>(null);
+  const cdTrackRef = useRef<HTMLDivElement | null>(null);
+  const stageBadgeRef = useRef<HTMLDivElement | null>(null);
 
-  const showToast = (msg: string) => {
-    setToast(msg);
-    window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2000);
+  const allMedia = useMemo(() => [...userMedia, ...testMedia], [userMedia, testMedia]);
+  const usedMediaIds = useMemo(() => {
+    const s = new Set<string>();
+    Object.values(cells).forEach((c) => { if (c?.mediaId) s.add(c.mediaId); });
+    return s;
+  }, [cells]);
+
+  // Keep fresh state snapshot in ref for 60fps rAF loop & event listeners
+  const stateRef = useRef({
+    screens, layers, cues, cells, allMedia, activeCueIdx, playState, hold, blackout,
+    masterBrightness, masterVolume, stageMode, selectedLayerIdx, selectedScreenIdx,
+    screenLocked, snapEnabled, preview, panels
+  });
+  stateRef.current = {
+    screens, layers, cues, cells, allMedia, activeCueIdx, playState, hold, blackout,
+    masterBrightness, masterVolume, stageMode, selectedLayerIdx, selectedScreenIdx,
+    screenLocked, snapEnabled, preview, panels
   };
 
-  // Init Electron env + Web MIDI
+  const showToastMsg = (msg: string) => {
+    setToast(msg);
+    window.clearTimeout((showToastMsg as unknown as { t?: number }).t);
+    (showToastMsg as unknown as { t?: number }).t = window.setTimeout(() => setToast(null), 2000);
+  };
+
+  // Boot environment, theme, MIDI
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
   useEffect(() => {
     window.svpApi?.getEnv().then((env) => {
-      setPlatform(env.platform === 'darwin' ? 'darwin' : 'win32');
+      setPlatform(env.platform);
       setDisplays(env.displays);
-    });
-    midiRef.current.init((noteName) => {
-      setCues((prev) => {
-        const idx = prev.findIndex((c) => c.midi === noteName);
-        if (idx !== -1) {
-          setActiveCueIdx(idx);
-          setIsPlaying(true);
-        }
-        return prev;
-      });
-    }).then(setMidiDevices);
-    const unsubBackup = window.svpApi?.onBackupPacket((pkt: any) => {
-      if (pkt?.type === 'triggerCue' && typeof pkt.cueIdx === 'number') {
-        setActiveCueIdx(pkt.cueIdx);
-        setIsPlaying(true);
+    }).catch(() => {});
+
+    midiRef.current = new MidiManager();
+    midiRef.current.init((_noteName, raw) => {
+      if (raw.length >= 3 && (raw[0] & 0xf0) === 0x90 && raw[2] > 0) {
+        const idx = raw[1] % Math.max(1, stateRef.current.cues.length);
+        triggerCue(idx);
+      }
+    }).then((devs) => setMidiDevices(devs.map((d) => d.name))).catch(() => {});
+
+    const unsub = window.svpApi?.onBackupPacket((pkt: any) => {
+      if (pkt?.type === 'trigger_cue' && typeof pkt.cueIdx === 'number') {
+        triggerCue(pkt.cueIdx, true);
+      } else if (pkt?.type === 'stop') {
+        stopCue(stateRef.current.activeCueIdx);
       }
     });
-    return () => {
-      ltcRef.current.stop();
-      unsubBackup?.();
-    };
+    return () => { unsub?.(); };
   }, []);
 
-  // 5-Minute Automatic .svp Save
+  // 5-minute .svp autosave
   useEffect(() => {
-    if (!inWorkspace) return;
-    const ms = Math.max(1, autoSaveMin) * 60 * 1000;
+    if (showStartup || autosaveMin <= 0) return;
     const id = window.setInterval(() => {
-      const payload = JSON.stringify({ version: '3.0.0', projectName, screens, layers, cues, cells, folders, userMedia }, null, 2);
-      window.svpApi?.autosaveProject({ projectName, data: payload });
-    }, ms);
-    return () => clearInterval(id);
-  }, [inWorkspace, autoSaveMin, projectName, screens, layers, cues, cells, folders, userMedia]);
+      const payload = JSON.stringify({ projectName, screens, layers, cues, cells, mediaFolders, userMedia }, null, 2);
+      window.svpApi?.autosaveProject({ projectName, data: payload }).catch(() => {});
+    }, autosaveMin * 60 * 1000);
+    return () => window.clearInterval(id);
+  }, [showStartup, autosaveMin, projectName, screens, layers, cues, cells, mediaFolders, userMedia]);
 
-  // Playback Tick & Sync to Fullscreen Physical Outputs
+  // Sync outputs to physical LED windows
   useEffect(() => {
-    const id = window.setInterval(() => {
-      const now = new Date();
-      setExtTcDisplay(`${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}:${String(Math.floor(now.getMilliseconds() / 40)).padStart(2, '0')}`);
-      if (ltcRef.current.isRunning()) setLtcDisplay(ltcRef.current.getTimecodeString());
-
-      if (!inWorkspace || !isPlaying || hold) return;
-      setCues((prev) => {
-        const copy = [...prev];
-        const cur = copy[activeCueIdx];
-        if (!cur) return prev;
-        const nextElapsed = cur.elapsed + 0.25;
-        if (nextElapsed >= cur.duration) {
-          if (cur.mode === 'LOOP') copy[activeCueIdx] = { ...cur, elapsed: 0 };
-          else { copy[activeCueIdx] = { ...cur, elapsed: cur.duration }; setIsPlaying(false); }
-        } else {
-          copy[activeCueIdx] = { ...cur, elapsed: nextElapsed };
-        }
-        return copy;
-      });
-      setLayers((prev) => prev.map((l) => ({ ...l, elapsed: l.elapsed + 0.25 })));
-    }, 250);
-    return () => clearInterval(id);
-  }, [inWorkspace, isPlaying, hold, activeCueIdx]);
-
-  // Sync Scene State to Fullscreen Output Windows
-  useEffect(() => {
-    if (!outputActive || !cues[activeCueIdx]) return;
+    if (!outputsActive) return;
+    const activeCue = cues[activeCueIdx];
     window.svpApi?.syncOutputs({
-      screens, layers, cells, activeCueId: cues[activeCueIdx].id, allMedia,
-      isPlaying, hold, blackout, masterBrightness, masterVolume
+      screens, layers, cells, allMedia,
+      activeCueId: activeCue?.id || '',
+      playing: playState === 'playing',
+      hold, blackout, masterBrightness, masterVolume
     });
-  }, [outputActive, screens, layers, cells, cues, activeCueIdx, allMedia, isPlaying, hold, blackout, masterBrightness, masterVolume]);
+  }, [outputsActive, screens, layers, cells, allMedia, cues, activeCueIdx, playState, hold, blackout, masterBrightness, masterVolume]);
 
-  // Stage Preview Canvas 60fps Loop
-  useEffect(() => {
-    if (!inWorkspace) return;
-    let raf = 0;
-    const draw = (ts: number) => {
-      const canvas = stageCanvasRef.current;
-      if (canvas) {
-        const dpr = window.devicePixelRatio || 1;
-        const rect = canvas.parentElement!.getBoundingClientRect();
-        const cw = Math.max(1, Math.floor(rect.width * dpr));
-        const ch = Math.max(1, Math.floor(rect.height * dpr));
-        if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          ctx.clearRect(0, 0, rect.width, rect.height);
-          const ox = 44, oy = 36, sc = stageScale;
+  // Helper getters
+  const cellKey = (lIdx: number, cIdx: number) => {
+    const l = layers[lIdx], c = cues[cIdx];
+    return l && c ? `${l.id}_${c.id}` : '';
+  };
+  const getCell = (lIdx: number, cIdx: number) => cells[cellKey(lIdx, cIdx)];
+  const findMedia = (id: string) => allMedia.find((m) => m.id === id) || null;
+  const isCellPlaying = (lIdx: number, cIdx: number) => playState === 'playing' && cIdx === activeCueIdx && !!getCell(lIdx, cIdx);
 
-          // Origin crosshair (0,0)
-          ctx.save();
-          ctx.strokeStyle = 'rgba(239,68,68,0.45)'; ctx.beginPath(); ctx.moveTo(0, oy); ctx.lineTo(rect.width, oy); ctx.stroke();
-          ctx.strokeStyle = 'rgba(34,197,94,0.45)'; ctx.beginPath(); ctx.moveTo(ox, 0); ctx.lineTo(ox, rect.height); ctx.stroke();
-          ctx.fillStyle = '#94a3b8'; ctx.font = '10px monospace'; ctx.fillText('(0,0)', ox + 4, oy - 4);
-          ctx.restore();
-
-          const activeCue = cues[activeCueIdx];
-          layers.forEach((layer, lIdx) => {
-            if (layer.kind === 'audio' || !layer.visible) return;
-            const x = ox + layer.x * sc, y = oy + layer.y * sc, w = layer.w * sc, h = layer.h * sc;
-            const cell = activeCue ? cells[`${layer.id}_${activeCue.id}`] : undefined;
-            const media = cell ? allMedia.find((m) => m.id === cell.mediaId) || null : null;
-            ctx.save();
-            ctx.translate(x + w / 2, y + h / 2);
-            ctx.rotate((layer.rotation * Math.PI) / 180);
-            ctx.translate(-w / 2, -h / 2);
-            if (cell && media) {
-              renderLayerContent(ctx, layer, cell, media, w, h, { playing: isPlaying, hold, blackout, masterBrightness, masterVolume, ts });
-            } else {
-              ctx.fillStyle = 'rgba(25,30,38,0.5)'; ctx.fillRect(0, 0, w, h);
-            }
-            const isSel = stageMode === 'layer' && selectedLayerIdx === lIdx;
-            ctx.strokeStyle = stageMode === 'layer' ? (isSel ? '#3b82f6' : 'rgba(148,163,184,0.4)') : 'rgba(148,163,184,0.18)';
-            ctx.lineWidth = isSel ? 1.5 : 1; ctx.strokeRect(0, 0, w, h);
-            if (isSel) { ctx.fillStyle = '#38bdf8'; [[0,0],[w,0],[0,h],[w,h]].forEach(([px,py]) => ctx.fillRect(px-3.5,py-3.5,7,7)); }
-            ctx.restore();
-          });
-
-          const activeScreens = platform === 'darwin' ? screens.slice(0, 2) : screens;
-          activeScreens.forEach((s, idx) => {
-            const x = ox + s.x * sc, y = oy + s.y * sc, w = s.w * sc, h = s.h * sc;
-            ctx.save();
-            if (stageMode === 'layer') {
-              ctx.setLineDash([4, 4]); ctx.strokeStyle = 'rgba(245,158,11,0.42)'; ctx.strokeRect(x, y, w, h);
-              if (s.showLabel) { ctx.fillStyle = 'rgba(245,158,11,0.65)'; ctx.font = '10px monospace'; ctx.fillText(`${s.name} · ${s.w}×${s.h}`, x + 5, y + h - 5); }
-            } else {
-              const isSel = selectedScreenIdx === idx;
-              ctx.strokeStyle = isSel ? '#f59e0b' : 'rgba(245,158,11,0.5)'; ctx.lineWidth = isSel ? 2 : 1; ctx.strokeRect(x, y, w, h);
-              ctx.fillStyle = isSel ? 'rgba(245,158,11,0.1)' : 'rgba(245,158,11,0.03)'; ctx.fillRect(x, y, w, h);
-              if (s.showLabel) { ctx.fillStyle = '#fde68a'; ctx.font = '600 10px monospace'; ctx.fillText(`${s.name} (${s.w}×${s.h})`, x + 6, y + 14); }
-              if (isSel && !screenLocked) { ctx.fillStyle = '#f59e0b'; [[x,y],[x+w,y],[x,y+h],[x+w,y+h]].forEach(([px,py]) => ctx.fillRect(px-3.5,py-3.5,7,7)); }
-            }
-            ctx.restore();
-          });
-
-          snapLinesRef.current.forEach((line) => {
-            ctx.save();
-            ctx.strokeStyle = line.kind === 'center' ? '#ec4899' : '#38bdf8';
-            ctx.lineWidth = 1.2;
-            if (line.kind === 'center') ctx.setLineDash([6, 3]);
-            ctx.beginPath();
-            if (line.axis === 'x') { const sx = ox + line.pos * sc; ctx.moveTo(sx, 0); ctx.lineTo(sx, rect.height); }
-            else { const sy = oy + line.pos * sc; ctx.moveTo(0, sy); ctx.lineTo(rect.width, sy); }
-            ctx.stroke();
-            ctx.restore();
-          });
-        }
-      }
-      raf = requestAnimationFrame(draw);
-    };
-    raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
-  }, [inWorkspace, stageScale, stageMode, screenLocked, screens, layers, cues, cells, activeCueIdx, allMedia, isPlaying, hold, blackout, masterBrightness, masterVolume, selectedLayerIdx, selectedScreenIdx, platform]);
-
-  // Actions
-  const triggerCue = (cIdx: number) => {
-    if (activeCueIdx === cIdx) {
-      setIsPlaying((p) => !p);
+  // ==================== TRANSPORT & CROSSFADE ====================
+  const triggerCue = (cIdx: number, fromBackup = false) => {
+    if (cIdx < 0 || cIdx >= stateRef.current.cues.length) return;
+    const curActive = stateRef.current.activeCueIdx;
+    const curPlay = stateRef.current.playState;
+    if (curActive === cIdx) {
+      const next = curPlay === 'playing' ? 'paused' : 'playing';
+      setPlayState(next);
+      if (next === 'paused') pauseAllMediaPools();
     } else {
+      const targetCue = stateRef.current.cues[cIdx];
+      const fadeSec = Math.max(0, Number(targetCue?.fadeIn ?? 0.5));
+      if (fadeSec > 0 && curPlay !== 'stopped') {
+        transitionRef.current = { fromCueIdx: curActive, toCueIdx: cIdx, startTs: performance.now(), durationMs: fadeSec * 1000 };
+      } else {
+        transitionRef.current = null;
+      }
       setActiveCueIdx(cIdx);
-      setCuelistCursorIdx(cIdx);
       setCues((prev) => prev.map((c, i) => (i === cIdx ? { ...c, elapsed: 0 } : c)));
       setLayers((prev) => prev.map((l) => ({ ...l, elapsed: 0 })));
-      setIsPlaying(true);
+      setPlayState('playing');
     }
-    if (backupRole === 'master') window.svpApi?.sendBackupPacket({ type: 'triggerCue', cueIdx: cIdx });
+    if (!fromBackup && backupRole === 'master') {
+      window.svpApi?.sendBackupPacket({ type: 'trigger_cue', cueIdx: cIdx });
+    }
   };
 
   const stopCue = (cIdx: number) => {
-    if (cIdx === activeCueIdx) setIsPlaying(false);
+    if (cIdx === activeCueIdx) {
+      setPlayState('stopped');
+      transitionRef.current = null;
+      pauseAllMediaPools();
+      setLayers((prev) => prev.map((l) => ({ ...l, elapsed: 0 })));
+    }
     setCues((prev) => prev.map((c, i) => (i === cIdx ? { ...c, elapsed: 0 } : c)));
-    if (cIdx === activeCueIdx) setLayers((prev) => prev.map((l) => ({ ...l, elapsed: 0 })));
+    if (backupRole === 'master') window.svpApi?.sendBackupPacket({ type: 'stop' });
   };
 
   const resetCue = (cIdx: number) => {
     setCues((prev) => prev.map((c, i) => (i === cIdx ? { ...c, elapsed: 0 } : c)));
-    if (cIdx === activeCueIdx) setLayers((prev) => prev.map((l) => ({ ...l, elapsed: 0 })));
-  };
-
-  const fullscreenSelectedLayer = () => {
-    setLayers((prev) => prev.map((l, idx) => {
-      if (idx !== selectedLayerIdx || l.kind === 'audio') return l;
-      const sc = screens.find((s) => s.id === l.screenId) || screens[0];
-      return { ...l, x: sc.x, y: sc.y, w: sc.w, h: sc.h, lockedRatio: sc.w / sc.h };
-    }));
-  };
-
-  const importFiles = async (targetFolderId?: string) => {
-    const fid = targetFolderId || folders[0]?.id;
-    const files = await window.svpApi?.importMediaFiles();
-    if (!files || !files.length) return;
-    const added: MediaItem[] = files.map((f, i) => ({
-      id: `m_${Date.now()}_${i}`, folderId: fid, name: f.name, type: f.type, codec: f.codec,
-      duration: f.duration, res: `${f.width}×${f.height}`, path: f.path, mediaUrl: f.mediaUrl, hasAlpha: f.hasAlpha,
-      colorA: '#2563eb', colorB: '#0f172a'
-    }));
-    setUserMedia((prev) => [...added, ...prev]);
-    setSelectedMediaId(added[0].id);
-  };
-
-  const saveProject = async (forceDialog = false) => {
-    const data = JSON.stringify({ version: '3.0.0', projectName, screens, layers, cues, cells, folders, userMedia }, null, 2);
-    const res = await window.svpApi?.saveProject({ filePath: projectPath, data, forceDialog });
-    if (res && !res.canceled && res.filePath) {
-      setProjectPath(res.filePath);
-      showToast(`已保存 ${res.filePath}`);
+    if (cIdx === activeCueIdx) {
+      setLayers((prev) => prev.map((l) => ({ ...l, elapsed: 0 })));
+      if (playState === 'stopped') setPlayState('paused');
     }
   };
 
-  const openProject = async () => {
+  // ==================== MEDIA & PROJECT OPERATIONS ====================
+  const handleImportMedia = async (folderId?: string) => {
+    const probed = await window.svpApi?.importMediaFiles();
+    if (!probed || !probed.length) return;
+    const fid = folderId || mediaFolders[0]?.id || 'f_main';
+    const added: MediaItem[] = probed.map((p, idx) => ({
+      id: `m_${Date.now()}_${idx}`,
+      folderId: fid,
+      name: p.name,
+      type: p.type,
+      codec: p.codec,
+      duration: p.duration,
+      res: `${p.width}×${p.height}`,
+      path: p.path,
+      mediaUrl: p.mediaUrl,
+      hasAlpha: p.hasAlpha,
+      hasAudio: p.type === 'audio' || p.type === 'video',
+      colorA: '#0284c7',
+      colorB: '#0b1829'
+    }));
+    setUserMedia((prev) => [...added, ...prev]);
+    showToastMsg(`已导入 ${added.length} 个媒体文件`);
+  };
+
+  const handleReplaceMedia = async (mediaId: string) => {
+    const probed = await window.svpApi?.replaceMediaFile();
+    if (!probed) return;
+    setUserMedia((prev) => prev.map((m) => (m.id === mediaId ? {
+      ...m,
+      name: probed.name,
+      path: probed.path,
+      mediaUrl: probed.mediaUrl,
+      type: probed.type,
+      codec: probed.codec,
+      res: `${probed.width}×${probed.height}`,
+      duration: probed.duration
+    } : m)));
+    showToastMsg(`已替换源文件：${probed.name}`);
+  };
+
+  const handleSaveProject = async (forceDialog = false) => {
+    const data = JSON.stringify({ projectName, screens, layers, cues, cells, mediaFolders, userMedia }, null, 2);
+    const res = await window.svpApi?.saveProject({ filePath: projectPath, data, forceDialog });
+    if (res && !res.canceled && res.filePath) {
+      setProjectPath(res.filePath);
+      const base = res.filePath.split(/[/\\]/).pop()?.replace(/\.svp$/i, '') || projectName;
+      setProjectName(base);
+      showToastMsg(`已保存工程：${base}.svp`);
+    }
+  };
+
+  const handleOpenProject = async () => {
     const res = await window.svpApi?.openProject();
     if (!res || res.canceled || !res.data) return;
     try {
@@ -451,283 +435,964 @@ export const AppConsole: React.FC = () => {
       if (parsed.layers) setLayers(parsed.layers);
       if (parsed.cues) setCues(parsed.cues);
       if (parsed.cells) setCells(parsed.cells);
-      if (parsed.folders) setFolders(parsed.folders);
+      if (parsed.mediaFolders) setMediaFolders(parsed.mediaFolders);
       if (parsed.userMedia) setUserMedia(parsed.userMedia);
-      setProjectName(parsed.projectName || '已加载工程');
+      if (parsed.projectName) setProjectName(parsed.projectName);
       setProjectPath(res.filePath || null);
-      setInWorkspace(true);
-    } catch { showToast('工程文件格式无效'); }
-  };
-
-  const exportStagePNG = async () => {
-    const canvas = stageCanvasRef.current; if (!canvas) return;
-    const dataUrl = canvas.toDataURL('image/png');
-    if (window.svpApi) await window.svpApi.savePng({ defaultName: `${projectName}_舞台截图.png`, dataUrl });
-  };
-
-  const exportScreenPNG = async () => {
-    const sc = screens[selectedScreenIdx] || screens[0];
-    if (outputActive && window.svpApi) {
-      const cap = await window.svpApi.captureScreenOutput(sc.id);
-      if (cap.ok && cap.dataUrl) {
-        await window.svpApi.savePng({ defaultName: `${sc.name}_屏幕截图.png`, dataUrl: cap.dataUrl });
-        return;
-      }
-    }
-    const off = document.createElement('canvas');
-    off.width = Math.min(3840, sc.w); off.height = Math.min(2160, sc.h);
-    const ctx = off.getContext('2d');
-    if (ctx && cues[activeCueIdx]) {
-      renderScreenToCanvas(ctx, sc, layers, cells, cues[activeCueIdx].id, allMedia, off.width, off.height, {
-        playing: isPlaying, hold, blackout, masterBrightness, masterVolume, ts: performance.now()
-      });
-      await window.svpApi?.savePng({ defaultName: `${sc.name}_屏幕截图.png`, dataUrl: off.toDataURL('image/png') });
+      setShowStartup(false);
+      showToastMsg('已加载 SVP 工程');
+    } catch {
+      showToastMsg('工程文件解析失败');
     }
   };
 
-  const toggleOutputs = async (enable: boolean) => {
-    if (enable) {
-      await window.svpApi?.openOutputs(screens.map((s) => ({ id: s.id, name: s.name, displayId: s.displayId, x: s.x, y: s.y, w: s.w, h: s.h })));
-      setOutputActive(true);
-    } else {
+  const handleToggleOutputs = async (enable: boolean) => {
+    if (!enable) {
       await window.svpApi?.closeOutputs();
-      setOutputActive(false);
+      setOutputsActive(false);
+      showToastMsg('已关闭物理输出');
+      return;
+    }
+    if (!screens.length) {
+      showToastMsg('请先点击「+ 屏幕」添加输出屏幕');
+      return;
+    }
+    const res = await window.svpApi?.openOutputs(
+      screens.map((s) => ({ id: s.id, name: s.name, displayId: s.displayId, x: s.x, y: s.y, w: s.w, h: s.h }))
+    );
+    setOutputsActive(true);
+    showToastMsg(`已启用 ${res?.count || screens.length} 路物理输出`);
+  };
+
+  const handleExportStageScreenshot = async () => {
+    if (!stageCanvasRef.current) return;
+    const dataUrl = stageCanvasRef.current.toDataURL('image/png');
+    await window.svpApi?.savePng({ defaultName: `SVP_Stage_${Date.now()}.png`, dataUrl });
+    showToastMsg('已导出舞台预览截图');
+  };
+
+  const handleExportScreenScreenshot = async () => {
+    const sc = screens[Math.max(0, selectedScreenIdx)];
+    if (!sc) { showToastMsg('请先添加并选中屏幕'); return; }
+    const cap = await window.svpApi?.captureScreenOutput(sc.id);
+    if (cap?.ok && cap.dataUrl) {
+      await window.svpApi?.savePng({ defaultName: `SVP_${sc.name}_${Date.now()}.png`, dataUrl: cap.dataUrl });
+      showToastMsg('已导出显卡输出屏幕截图');
+    } else {
+      showToastMsg('请先启用物理输出后再导出屏幕截图');
     }
   };
 
-  // Keyboard shortcuts
+  // ==================== CLIPBOARD COPY / PASTE ====================
+  const copySelection = () => {
+    if (inspectorTarget === 'cue' && cues[selectedCueIdx]) {
+      const cIdx = selectedCueIdx;
+      const cueCells: Record<string, CellConfig> = {};
+      layers.forEach((l, li) => { const c = getCell(li, cIdx); if (c) cueCells[l.id] = JSON.parse(JSON.stringify(c)); });
+      clipboardCueRef.current = { cue: JSON.parse(JSON.stringify(cues[cIdx])), cells: cueCells };
+      showToastMsg(`已复制整组 ${cues[cIdx].title}`);
+      return;
+    }
+    const cell = getCell(selectedCell.layerIdx, selectedCell.cueIdx);
+    if (!cell) { showToastMsg('当前单元格为空'); return; }
+    clipboardCellRef.current = JSON.parse(JSON.stringify(cell));
+    showToastMsg('已复制单元格');
+  };
+
+  const pasteSelection = () => {
+    if (inspectorTarget === 'cue' && clipboardCueRef.current) {
+      const pos = selectedCueIdx + 1;
+      const n = cues.length + 1;
+      const nc: CueConfig = { ...JSON.parse(JSON.stringify(clipboardCueRef.current.cue)), id: `c_${Date.now()}`, title: `Cue ${String(n).padStart(2, '0')}`, elapsed: 0, hotkey: '' };
+      setCues((prev) => { const cp = [...prev]; cp.splice(pos, 0, nc); return cp; });
+      setCells((prev) => {
+        const next = { ...prev };
+        layers.forEach((l) => {
+          const src = clipboardCueRef.current?.cells[l.id];
+          if (src) next[`${l.id}_${nc.id}`] = JSON.parse(JSON.stringify(src));
+        });
+        return next;
+      });
+      setSelectedCueIdx(pos);
+      showToastMsg(`已粘贴整组 Cue → ${nc.title}`);
+      return;
+    }
+    if (!clipboardCellRef.current) { showToastMsg('剪贴板为空'); return; }
+    const k = cellKey(selectedCell.layerIdx, selectedCell.cueIdx);
+    if (!k) return;
+    setCells((prev) => ({ ...prev, [k]: JSON.parse(JSON.stringify(clipboardCellRef.current)) }));
+    showToastMsg('已粘贴到目标单元格');
+  };
+
+  // ==================== KEYBOARD SHORTCUTS ====================
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!inWorkspace) return;
+      if (showStartup) return;
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes((document.activeElement as HTMLElement)?.tagName)) return;
-
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
-        e.preventDefault();
-        if (inspectorTarget === 'cue') {
-          const cueCopy = JSON.parse(JSON.stringify(cues[selectedCueIdx]));
-          const colCells: Record<string, CellConfig> = {};
-          layers.forEach((l) => { const c = cells[`${l.id}_${cueCopy.id}`]; if (c) colCells[l.id] = JSON.parse(JSON.stringify(c)); });
-          setClipboard({ kind: 'cue', cue: cueCopy, colCells });
-        } else {
-          const l = layers[selectedCell.layerIdx], q = cues[selectedCell.cueIdx];
-          if (l && q && cells[`${l.id}_${q.id}`]) setClipboard({ kind: 'cell', data: JSON.parse(JSON.stringify(cells[`${l.id}_${q.id}`])) });
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') { e.preventDefault(); copySelection(); return; }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') { e.preventDefault(); pasteSelection(); return; }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); handleSaveProject(false); return; }
+      if (e.key === 'Delete' && selectedMediaIds.size > 0) {
+        const toDel = [...selectedMediaIds].filter((id) => userMedia.some((m) => m.id === id));
+        if (toDel.length) {
+          setUserMedia((prev) => prev.filter((m) => !toDel.includes(m.id)));
+          setSelectedMediaIds(new Set());
+          showToastMsg(`已删除 ${toDel.length} 个素材`);
         }
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v' && clipboard) {
-        e.preventDefault();
-        if (clipboard.kind === 'cue') {
-          const nc: CueConfig = { ...JSON.parse(JSON.stringify(clipboard.cue)), id: `c_${Date.now()}`, title: `${clipboard.cue.title} 副本`, elapsed: 0 };
-          setCues((prev) => { const arr = [...prev]; arr.splice(selectedCueIdx + 1, 0, nc); return arr; });
-          setCells((prev) => {
-            const next = { ...prev };
-            Object.entries(clipboard.colCells).forEach(([lId, d]) => { next[`${lId}_${nc.id}`] = JSON.parse(JSON.stringify(d)); });
-            return next;
-          });
-        } else {
-          const l = layers[selectedCell.layerIdx], q = cues[selectedCell.cueIdx];
-          if (l && q && !(isPlaying && selectedCell.cueIdx === activeCueIdx)) {
-            setCells((prev) => ({ ...prev, [`${l.id}_${q.id}`]: JSON.parse(JSON.stringify(clipboard.data)) }));
-          }
+      } else if (e.key === 'f' || e.key === 'F') {
+        const l = layers[selectedLayerIdx];
+        if (l && l.kind === 'video') {
+          const sc = screens[0];
+          setLayers((prev) => prev.map((it, idx) => idx === selectedLayerIdx ? { ...it, x: sc ? sc.x : 0, y: sc ? sc.y : 0, w: sc ? sc.w : 3840, h: sc ? sc.h : 2160 } : it));
+          showToastMsg(`${l.name} 已一键全屏`);
         }
-        return;
+      } else if (hotkeyArmed && /^[a-zA-Z0-9]$/.test(e.key)) {
+        const idx = cues.findIndex((c) => c.hotkey === e.key.toUpperCase());
+        if (idx !== -1) triggerCue(idx);
       }
-      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'f' && !hotkeyArmed) {
-        e.preventDefault(); fullscreenSelectedLayer(); return;
-      }
-      const kUp = e.key.toUpperCase();
-      if (/^[A-Z0-9]$/.test(kUp) && !e.ctrlKey && !e.metaKey && (hotkeyArmed || e.altKey)) {
-        const idx = cues.findIndex((c) => c.hotkey === kUp);
-        if (idx !== -1) { e.preventDefault(); triggerCue(idx); return; }
-      }
-      if (e.key === 'ArrowDown') { e.preventDefault(); setCuelistCursorIdx((i) => (i + 1) % cues.length); }
-      else if (e.key === 'ArrowUp') { e.preventDefault(); setCuelistCursorIdx((i) => (i - 1 + cues.length) % cues.length); }
-      else if (e.key === 'Enter') { e.preventDefault(); triggerCue(cuelistCursorIdx); }
-      else if (e.code === 'Space') { e.preventDefault(); triggerCue((activeCueIdx + 1) % cues.length); }
-      else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedMediaId && !showLock) {
-        e.preventDefault();
-        setUserMedia((prev) => prev.filter((m) => m.id !== selectedMediaId));
-        setSelectedMediaId(null);
-      } else if (e.key === 'Escape') { setOpenMenu(null); setModal(null); setCueCtx(null); setMediaCtx(null); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [inWorkspace, inspectorTarget, cues, layers, cells, selectedCueIdx, selectedCell, activeCueIdx, cuelistCursorIdx, isPlaying, clipboard, hotkeyArmed, selectedMediaId, showLock]);
+  });
 
-  const anyRightPanel = panels.inspector || panels.cuelist || panels.status;
-  const activeCue = cues[activeCueIdx] || cues[0];
-  const activeRem = Math.max(0, (activeCue?.duration || 0) - (activeCue?.elapsed || 0));
+  // ==================== 60FPS STAGE & SILENT PVW RENDER LOOP ====================
+  useEffect(() => {
+    if (showStartup) return;
+    let rafId = 0;
+    let lastTs = performance.now();
+    let uiAccum = 0;
+    let vuAccum = 0;
+    let extSec = 10 * 3600;
+    let fCnt = 0;
 
-  // ==================== LAUNCHER VIEW ====================
-  if (!inWorkspace) {
+    const resizeCanvases = () => {
+      const sc = stageCanvasRef.current;
+      if (sc && sc.parentElement) {
+        const dpr = window.devicePixelRatio || 1;
+        const r = sc.parentElement.getBoundingClientRect();
+        const nw = Math.max(1, Math.floor(r.width * dpr)), nh = Math.max(1, Math.floor(r.height * dpr));
+        if (sc.width !== nw || sc.height !== nh) { sc.width = nw; sc.height = nh; }
+      }
+      const pc = pvwCanvasRef.current;
+      if (pc && pc.parentElement) {
+        const dpr = window.devicePixelRatio || 1;
+        const r = pc.parentElement.getBoundingClientRect();
+        const nw = Math.max(1, Math.floor(r.width * dpr)), nh = Math.max(1, Math.floor(r.height * dpr));
+        if (pc.width !== nw || pc.height !== nh) { pc.width = nw; pc.height = nh; }
+      }
+    };
+
+    const drawCueLayers2D = (ctx: CanvasRenderingContext2D, cueIdx: number, alphaMul: number, showFrames: boolean) => {
+      const st = stateRef.current;
+      const cue = st.cues[cueIdx];
+      if (!cue) return;
+      const { scale, panX, panY } = camRef.current;
+
+      // Top-to-bottom Z-order: draw highest index first so Layer 1 (index 0) ALWAYS renders ON TOP!
+      for (let lIdx = st.layers.length - 1; lIdx >= 0; lIdx--) {
+        const l = st.layers[lIdx];
+        if (l.kind === 'audio' || !l.visible) continue;
+        const x = panX + l.x * scale, y = panY + l.y * scale, w = l.w * scale, h = l.h * scale;
+        const cell = st.cells[`${l.id}_${cue.id}`];
+        const media = cell ? st.allMedia.find((m) => m.id === cell.mediaId) || null : null;
+
+        ctx.save();
+        ctx.translate(x + w / 2, y + h / 2);
+        ctx.rotate((l.rotation * Math.PI) / 180);
+        ctx.translate(-w / 2, -h / 2);
+
+        if (st.playState !== 'stopped' && cell && media) {
+          renderLayerContent(ctx, l, cell, media, w, h, {
+            playing: st.playState === 'playing',
+            hold: st.hold,
+            blackout: st.blackout,
+            masterBrightness: st.masterBrightness,
+            masterVolume: st.masterVolume,
+            phaseSec: l.elapsed,
+            alphaMul
+          });
+        } else if (showFrames) {
+          ctx.fillStyle = 'rgba(18,20,24,0.68)';
+          ctx.fillRect(0, 0, w, h);
+        }
+
+        if (showFrames) {
+          const isSel = st.stageMode === 'layer' && st.selectedLayerIdx === lIdx;
+          ctx.globalCompositeOperation = 'source-over';
+          ctx.globalAlpha = 1;
+          ctx.strokeStyle = st.stageMode === 'layer' ? (isSel ? '#3898ec' : 'rgba(161,166,178,0.4)') : 'rgba(161,166,178,0.2)';
+          ctx.lineWidth = isSel ? 2 : 1;
+          ctx.strokeRect(0, 0, w, h);
+          if (l.showLabel) {
+            ctx.fillStyle = isSel ? '#e0f2fe' : '#a1a6b2';
+            ctx.font = '600 10px sans-serif';
+            ctx.fillText(l.name, 6, 14);
+          }
+          if (l.showCoords) {
+            ctx.fillStyle = 'rgba(203,213,225,0.75)';
+            ctx.font = '9px monospace';
+            ctx.fillText(`(${l.x},${l.y}) ${l.w}×${l.h}`, 6, h - 6);
+          }
+          if (isSel) {
+            ctx.fillStyle = '#34d399';
+            [[0, 0], [w, 0], [0, h], [w, h]].forEach(([px, py]) => ctx.fillRect(px - 3.5, py - 3.5, 7, 7));
+          }
+        }
+        ctx.restore();
+      }
+    };
+
+    const loop = (ts: number) => {
+      const dt = Math.min(0.1, Math.max(0, (ts - lastTs) / 1000));
+      lastTs = ts;
+      resizeCanvases();
+      const st = stateRef.current;
+
+      // Advance live playback clocks in-place
+      const activeCue = st.cues[st.activeCueIdx];
+      if (st.playState === 'playing' && !st.hold && activeCue) {
+        activeCue.elapsed += dt;
+        st.layers.forEach((l) => { l.elapsed = Math.min(activeCue.duration, l.elapsed + dt); });
+        if (activeCue.elapsed >= activeCue.duration) {
+          activeCue.elapsed = 0;
+          st.layers.forEach((l) => { l.elapsed = 0; });
+        }
+      }
+      if (st.panels.preview && st.preview.playing) {
+        previewElapsedRef.current = (previewElapsedRef.current + dt) % 60;
+      }
+
+      // 1) Draw 2D Stage Preview
+      const scCanvas = stageCanvasRef.current;
+      if (scCanvas) {
+        const ctx = scCanvas.getContext('2d');
+        if (ctx) {
+          const dpr = window.devicePixelRatio || 1;
+          const vw = scCanvas.width / dpr, vh = scCanvas.height / dpr;
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.clearRect(0, 0, vw, vh);
+          const { scale, panX, panY } = camRef.current;
+
+          // Origin crosshair
+          ctx.save();
+          ctx.strokeStyle = 'rgba(239,68,68,0.4)'; ctx.beginPath(); ctx.moveTo(0, panY); ctx.lineTo(vw, panY); ctx.stroke();
+          ctx.strokeStyle = 'rgba(34,197,94,0.4)'; ctx.beginPath(); ctx.moveTo(panX, 0); ctx.lineTo(panX, vh); ctx.stroke();
+          ctx.fillStyle = '#7c8290'; ctx.font = '10px monospace'; ctx.fillText('(0,0)', panX + 4, panY - 4);
+          ctx.restore();
+
+          // Crossfade transition
+          if (transitionRef.current && st.playState !== 'stopped') {
+            const p = Math.max(0, Math.min(1, (ts - transitionRef.current.startTs) / Math.max(1, transitionRef.current.durationMs)));
+            if (p < 1) {
+              drawCueLayers2D(ctx, transitionRef.current.fromCueIdx, 1 - p, false);
+              drawCueLayers2D(ctx, transitionRef.current.toCueIdx, p, true);
+            } else {
+              transitionRef.current = null;
+              drawCueLayers2D(ctx, st.activeCueIdx, 1, true);
+            }
+          } else {
+            drawCueLayers2D(ctx, st.activeCueIdx, 1, true);
+          }
+
+          // Screens + 128x128 LED Pixel Grid + Rotation
+          st.screens.forEach((sc, idx) => {
+            const x = panX + sc.x * scale, y = panY + sc.y * scale, w = sc.w * scale, h = sc.h * scale;
+            ctx.save();
+            ctx.translate(x + w / 2, y + h / 2);
+            ctx.rotate(((sc.rotation || 0) * Math.PI) / 180);
+            ctx.translate(-w / 2, -h / 2);
+
+            if (sc.showGrid) {
+              const gw = Math.max(16, sc.gridW || 128) * scale;
+              const gh = Math.max(16, sc.gridH || 128) * scale;
+              ctx.save(); ctx.beginPath(); ctx.rect(0, 0, w, h); ctx.clip();
+              ctx.strokeStyle = st.stageMode === 'screen' ? 'rgba(245,158,11,0.34)' : 'rgba(245,158,11,0.18)';
+              ctx.lineWidth = 0.8;
+              for (let gx = gw; gx < w; gx += gw) { ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, h); ctx.stroke(); }
+              for (let gy = gh; gy < h; gy += gh) { ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(w, gy); ctx.stroke(); }
+              ctx.restore();
+            }
+
+            if (st.stageMode === 'layer') {
+              ctx.setLineDash([4, 4]); ctx.strokeStyle = 'rgba(245,158,11,0.55)'; ctx.strokeRect(0, 0, w, h);
+              if (sc.showLabel) { ctx.fillStyle = 'rgba(245,158,11,0.85)'; ctx.font = '10px monospace'; ctx.fillText(sc.name, 6, 13); }
+              if (sc.showCoords) { ctx.fillStyle = 'rgba(245,158,11,0.75)'; ctx.font = '9px monospace'; ctx.fillText(`(${sc.x},${sc.y}) ${sc.w}×${sc.h}`, 6, h - 6); }
+            } else {
+              const isSel = st.selectedScreenIdx === idx;
+              ctx.strokeStyle = isSel ? '#f59e0b' : 'rgba(245,158,11,0.6)'; ctx.lineWidth = isSel ? 2 : 1; ctx.strokeRect(0, 0, w, h);
+              ctx.fillStyle = isSel ? 'rgba(245,158,11,0.10)' : 'rgba(245,158,11,0.03)'; ctx.fillRect(0, 0, w, h);
+              if (sc.showLabel) { ctx.fillStyle = '#fde68a'; ctx.font = '600 10px monospace'; ctx.fillText(sc.name, 6, 14); }
+              if (sc.showCoords) { ctx.fillStyle = '#fcd34d'; ctx.font = '9px monospace'; ctx.fillText(`(${sc.x},${sc.y}) ${sc.w}×${sc.h}`, 6, h - 6); }
+              if (isSel && !st.screenLocked) {
+                ctx.fillStyle = '#f59e0b';
+                [[0, 0], [w, 0], [0, h], [w, h]].forEach(([px, py]) => ctx.fillRect(px - 3.5, py - 3.5, 7, 7));
+              }
+            }
+            ctx.restore();
+          });
+
+          // Snap Guides
+          snapLinesRef.current.forEach((line) => {
+            ctx.save();
+            ctx.strokeStyle = line.kind === 'center' ? '#ec4899' : line.kind === 'grid' ? '#f59e0b' : '#3898ec';
+            ctx.lineWidth = 1.2;
+            if (line.kind !== 'edge') ctx.setLineDash([5, 3]);
+            ctx.beginPath();
+            if (line.axis === 'x') { const sx = panX + line.pos * scale; ctx.moveTo(sx, 0); ctx.lineTo(sx, vh); }
+            else { const sy = panY + line.pos * scale; ctx.moveTo(0, sy); ctx.lineTo(vw, sy); }
+            ctx.stroke(); ctx.restore();
+          });
+
+          if (stageBadgeRef.current) {
+            if (st.stageMode === 'layer') {
+              const l = st.layers[st.selectedLayerIdx];
+              stageBadgeRef.current.textContent = l ? `${l.name} · X:${l.x} Y:${l.y} · ${l.w}×${l.h}` : 'Layer 模式';
+            } else {
+              const s = st.screens[st.selectedScreenIdx];
+              stageBadgeRef.current.textContent = s ? `${s.name} · X:${s.x} Y:${s.y} · ${s.w}×${s.h} · ${s.rotation || 0}°` : '屏幕模式 (0 屏幕)';
+            }
+          }
+        }
+      }
+
+      // 2) Draw Silent PVW Monitor
+      const pc = pvwCanvasRef.current;
+      if (pc && st.panels.preview) {
+        const pctx = pc.getContext('2d');
+        if (pctx) {
+          const dpr = window.devicePixelRatio || 1;
+          const vw = pc.width / dpr, vh = pc.height / dpr;
+          pctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          pctx.clearRect(0, 0, vw, vh);
+          if (st.preview.mode === 'cue') {
+            const cue = st.cues[st.preview.cueIdx];
+            const vLayers = st.layers.map((l, idx) => ({ l, idx })).filter((x) => x.l.kind === 'video' && x.l.visible);
+            if (cue && vLayers.length) {
+              let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+              vLayers.forEach(({ l }) => { minX = Math.min(minX, l.x); minY = Math.min(minY, l.y); maxX = Math.max(maxX, l.x + l.w); maxY = Math.max(maxY, l.y + l.h); });
+              const bw = Math.max(1, maxX - minX), bh = Math.max(1, maxY - minY), pad = 10;
+              const sc = Math.min((vw - pad * 2) / bw, (vh - pad * 2) / bh);
+              const ox = (vw - bw * sc) / 2 - minX * sc, oy = (vh - bh * sc) / 2 - minY * sc;
+              for (let i = vLayers.length - 1; i >= 0; i--) {
+                const { l } = vLayers[i];
+                const cell = st.cells[`${l.id}_${cue.id}`];
+                const media = cell ? st.allMedia.find((m) => m.id === cell.mediaId) || null : null;
+                const x = ox + l.x * sc, y = oy + l.y * sc, w = l.w * sc, h = l.h * sc;
+                pctx.save();
+                pctx.translate(x + w / 2, y + h / 2); pctx.rotate((l.rotation * Math.PI) / 180); pctx.translate(-w / 2, -h / 2);
+                if (cell && media) {
+                  renderLayerContent(pctx, l, cell, media, w, h, {
+                    playing: st.preview.playing, hold: false, blackout: false, masterBrightness: 100, masterVolume: 0,
+                    phaseSec: previewElapsedRef.current, silentPreview: true
+                  });
+                } else { pctx.fillStyle = 'rgba(20,22,26,0.75)'; pctx.fillRect(0, 0, w, h); }
+                pctx.globalCompositeOperation = 'source-over'; pctx.globalAlpha = 1;
+                pctx.strokeStyle = 'rgba(161,166,178,0.45)'; pctx.lineWidth = 1; pctx.strokeRect(0, 0, w, h);
+                pctx.fillStyle = '#d1d5db'; pctx.font = '600 9px sans-serif'; pctx.fillText(l.name, 4, 11);
+                pctx.restore();
+              }
+            }
+          } else {
+            const media = st.allMedia.find((m) => m.id === st.preview.mediaId) || null;
+            if (!media) {
+              pctx.fillStyle = '#525866'; pctx.font = '11px sans-serif'; pctx.textAlign = 'center';
+              pctx.fillText('空单元格', vw / 2, vh / 2 + 4); pctx.textAlign = 'left';
+            } else {
+              const pad = 10, ar = 16 / 9;
+              let w = vw - pad * 2, h = w / ar;
+              if (h > vh - pad * 2) { h = vh - pad * 2; w = h * ar; }
+              const x = (vw - w) / 2, y = (vh - h) / 2;
+              pctx.save(); pctx.translate(x, y);
+              if (media.pattern) drawTestPattern(pctx, media, w, h, previewElapsedRef.current);
+              else {
+                const dummyLayer = st.layers[0];
+                const cell = st.preview.layerIdx >= 0 && st.preview.cueIdx >= 0 ? st.cells[`${st.layers[st.preview.layerIdx]?.id}_${st.cues[st.preview.cueIdx]?.id}`] : createCellData(media, 'c1');
+                if (dummyLayer && cell) {
+                  renderLayerContent(pctx, dummyLayer, cell, media, w, h, {
+                    playing: st.preview.playing, hold: false, blackout: false, masterBrightness: 100, masterVolume: 0,
+                    phaseSec: previewElapsedRef.current, silentPreview: true
+                  });
+                }
+              }
+              pctx.strokeStyle = 'rgba(56,152,236,0.6)'; pctx.lineWidth = 1; pctx.strokeRect(0, 0, w, h);
+              pctx.restore();
+            }
+          }
+        }
+      }
+
+      // 3) Real Stereo dB VU Meter (ONLY when actual audio is playing!)
+      vuAccum += dt;
+      if (vuAccum >= 0.09) {
+        vuAccum = 0;
+        const realDb = getRealStereoDb();
+        let dbL = realDb.dbL, dbR = realDb.dbR, active = realDb.hasSignal;
+        if (!active && st.playState === 'playing' && !st.hold && !st.blackout && st.masterVolume > 0 && activeCue) {
+          // Fallback for built-in test audio pattern (t6)
+          const hasTestAudio = st.layers.some((l) => {
+            if (l.muted || l.volume <= 0) return false;
+            const c = st.cells[`${l.id}_${activeCue.id}`];
+            const m = c ? st.allMedia.find((x) => x.id === c.mediaId) : null;
+            return !!(m && m.pattern === 'audio' && c && !c.muted && c.volume > 0);
+          });
+          if (hasTestAudio) {
+            const g = st.masterVolume / 100;
+            dbL = Math.max(-60, 20 * Math.log10(Math.max(0.001, g * (0.28 + Math.random() * 0.4))));
+            dbR = Math.max(-60, 20 * Math.log10(Math.max(0.001, g * (0.26 + Math.random() * 0.4))));
+            active = true;
+          }
+        }
+        if (active) {
+          const pctL = Math.max(0, Math.min(100, ((dbL + 60) / 60) * 100));
+          const pctR = Math.max(0, Math.min(100, ((dbR + 60) / 60) * 100));
+          if (vuMaskLRef.current) vuMaskLRef.current.style.height = `${(100 - pctL).toFixed(1)}%`;
+          if (vuMaskRRef.current) vuMaskRRef.current.style.height = `${(100 - pctR).toFixed(1)}%`;
+          if (cdMeterLRef.current) cdMeterLRef.current.style.height = `${pctL.toFixed(0)}%`;
+          if (cdMeterRRef.current) cdMeterRRef.current.style.height = `${pctR.toFixed(0)}%`;
+          const pk = Math.max(dbL, dbR);
+          if (vuPeakRef.current) {
+            vuPeakRef.current.textContent = `${pk.toFixed(1)} dB`;
+            vuPeakRef.current.style.color = pk > -6 ? '#ef4444' : pk > -12 ? '#eab308' : '#22c55e';
+          }
+        } else {
+          if (vuMaskLRef.current) vuMaskLRef.current.style.height = '100%';
+          if (vuMaskRRef.current) vuMaskRRef.current.style.height = '100%';
+          if (cdMeterLRef.current) cdMeterLRef.current.style.height = '0%';
+          if (cdMeterRRef.current) cdMeterRRef.current.style.height = '0%';
+          if (vuPeakRef.current) { vuPeakRef.current.textContent = '-∞ dB'; vuPeakRef.current.style.color = 'var(--text-muted)'; }
+        }
+      }
+
+      // 4) In-place DOM updates every 250ms (ZERO matrix rebuilds = instant 1-click selection!)
+      uiAccum += dt;
+      if (uiAccum >= 0.25) {
+        uiAccum = 0;
+        extSec += 0.25; fCnt = (fCnt + 6) % 25;
+        setExtTc(`${fmtHMS(extSec)}:${String(fCnt).padStart(2, '0')}`);
+        setPvwTimeDisplay(fmtMS(previewElapsedRef.current));
+        if (ltcGenRef.current?.isRunning()) setLtcDisplay(ltcGenRef.current.getTimecodeString());
+        if (activeCue) {
+          st.layers.forEach((layer, lIdx) => {
+            const cell = st.cells[`${layer.id}_${activeCue.id}`];
+            if (!cell) return;
+            const isAct = st.playState !== 'stopped';
+            const rem = Math.max(0, activeCue.duration - layer.elapsed);
+            const pct = isAct && activeCue.duration > 0 ? Math.min(100, (layer.elapsed / activeCue.duration) * 100) : 0;
+            const tEl = document.getElementById(`cell_t_${lIdx}_${st.activeCueIdx}`);
+            const bEl = document.getElementById(`cell_b_${lIdx}_${st.activeCueIdx}`);
+            if (tEl) tEl.textContent = isAct ? `${fmtMS(layer.elapsed)} / -${fmtMS(rem)}` : fmtMS(cell.outPoint - cell.inPoint);
+            if (bEl) {
+              bEl.style.width = `${pct}%`;
+              bEl.style.background = isAct && endingAlert ? (rem <= 5 ? '#ef4444' : rem <= 10 ? '#f59e0b' : 'var(--accent)') : 'var(--accent)';
+            }
+          });
+        }
+      }
+
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(rafId);
+  }, [showStartup, endingAlert]);
+
+  // ==================== STAGE 2D INTERACTION (PAN, WHEEL ZOOM, DRAG/RESIZE + GRID SNAPPING) ====================
+  const zoomStageBy = (factor: number, cx?: number, cy?: number) => {
+    const sc = stageCanvasRef.current; if (!sc) return;
+    const r = sc.getBoundingClientRect();
+    const px = cx ?? r.width / 2, py = cy ?? r.height / 2;
+    const wx = (px - camRef.current.panX) / camRef.current.scale;
+    const wy = (py - camRef.current.panY) / camRef.current.scale;
+    camRef.current.scale = Math.max(0.03, Math.min(0.65, camRef.current.scale * factor));
+    camRef.current.panX = px - wx * camRef.current.scale;
+    camRef.current.panY = py - wy * camRef.current.scale;
+    setZoomLabel(`${Math.round(camRef.current.scale * 100)}%`);
+  };
+
+  const resetStageCamera = () => {
+    const sc = stageCanvasRef.current; if (!sc) return;
+    const r = sc.getBoundingClientRect();
+    const fit = Math.min((r.width - 80) / 5760, (r.height - 80) / 1400);
+    camRef.current.scale = Math.max(0.06, Math.min(0.22, fit));
+    camRef.current.panX = 40;
+    camRef.current.panY = Math.max(40, (r.height - 1080 * camRef.current.scale) / 2);
+    setZoomLabel(`${Math.round(camRef.current.scale * 100)}%`);
+  };
+
+  const handleStageMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (e.button === 2) return;
+    const canvas = stageCanvasRef.current; if (!canvas) return;
+    const r = canvas.getBoundingClientRect();
+    const mx = e.clientX - r.left, my = e.clientY - r.top;
+    const { scale, panX, panY } = camRef.current;
+
+    let drag: any = null;
+    if (e.button === 1) {
+      drag = { kind: 'pan', sx: mx, sy: my, ox: panX, oy: panY };
+    } else if (stageMode === 'layer') {
+      // Top-to-bottom Z-order hit-testing!
+      for (let i = 0; i < layers.length; i++) {
+        const l = layers[i]; if (l.kind === 'audio' || l.locked || !l.visible) continue;
+        const x = panX + l.x * scale, y = panY + l.y * scale, w = l.w * scale, h = l.h * scale;
+        if (Math.abs(mx - (x + w)) < 11 && Math.abs(my - (y + h)) < 11) {
+          drag = { kind: 'layer', idx: i, handle: 'br', sx: mx, sy: my, ox: l.x, oy: l.y, ow: l.w, oh: l.h };
+          setSelectedLayerIdx(i); setInspectorTarget('layer'); break;
+        }
+        if (mx >= x && mx <= x + w && my >= y && my <= y + h) {
+          drag = { kind: 'layer', idx: i, handle: 'move', sx: mx, sy: my, ox: l.x, oy: l.y, ow: l.w, oh: l.h };
+          setSelectedLayerIdx(i); setInspectorTarget('layer'); break;
+        }
+      }
+    } else if (!screenLocked) {
+      for (let i = screens.length - 1; i >= 0; i--) {
+        const s = screens[i], x = panX + s.x * scale, y = panY + s.y * scale, w = s.w * scale, h = s.h * scale;
+        if (Math.abs(mx - (x + w)) < 11 && Math.abs(my - (y + h)) < 11) {
+          drag = { kind: 'screen', idx: i, handle: 'br', sx: mx, sy: my, ox: s.x, oy: s.y, ow: s.w, oh: s.h };
+          setSelectedScreenIdx(i); setInspectorTarget('screen'); break;
+        }
+        if (mx >= x && mx <= x + w && my >= y && my <= y + h) {
+          drag = { kind: 'screen', idx: i, handle: 'move', sx: mx, sy: my, ox: s.x, oy: s.y, ow: s.w, oh: s.h };
+          setSelectedScreenIdx(i); setInspectorTarget('screen'); break;
+        }
+      }
+    }
+    if (!drag) drag = { kind: 'pan', sx: mx, sy: my, ox: panX, oy: panY };
+
+    const onMove = (ev: MouseEvent) => {
+      const cr = canvas.getBoundingClientRect();
+      const cmx = ev.clientX - cr.left, cmy = ev.clientY - cr.top;
+      if (drag.kind === 'pan') {
+        camRef.current.panX = drag.ox + (cmx - drag.sx);
+        camRef.current.panY = drag.oy + (cmy - drag.sy);
+        return;
+      }
+      const dx = (cmx - drag.sx) / camRef.current.scale;
+      const dy = (cmy - drag.sy) / camRef.current.scale;
+      snapLinesRef.current = [];
+      const st = stateRef.current;
+
+      if (drag.kind === 'layer') {
+        const l = st.layers[drag.idx]; if (!l) return;
+        const tX: Array<{ pos: number; kind: string }> = [{ pos: 0, kind: 'edge' }];
+        const tY: Array<{ pos: number; kind: string }> = [{ pos: 0, kind: 'edge' }];
+        st.screens.forEach((s) => {
+          tX.push({ pos: s.x, kind: 'edge' }, { pos: s.x + s.w, kind: 'edge' }, { pos: s.x + s.w / 2, kind: 'center' });
+          tY.push({ pos: s.y, kind: 'edge' }, { pos: s.y + s.h, kind: 'edge' }, { pos: s.y + s.h / 2, kind: 'center' });
+          if (s.showGrid) {
+            const gw = Math.max(16, s.gridW || 128), gh = Math.max(16, s.gridH || 128);
+            for (let gx = s.x + gw; gx < s.x + s.w; gx += gw) tX.push({ pos: Math.round(gx), kind: 'grid' });
+            for (let gy = s.y + gh; gy < s.y + s.h; gy += gh) tY.push({ pos: Math.round(gy), kind: 'grid' });
+          }
+        });
+        st.layers.forEach((ol, oi) => {
+          if (oi === drag.idx || ol.kind === 'audio') return;
+          tX.push({ pos: ol.x, kind: 'edge' }, { pos: ol.x + ol.w, kind: 'edge' }, { pos: ol.x + ol.w / 2, kind: 'center' });
+          tY.push({ pos: ol.y, kind: 'edge' }, { pos: ol.y + ol.h, kind: 'edge' }, { pos: ol.y + ol.h / 2, kind: 'center' });
+        });
+
+        if (drag.handle === 'move') {
+          let nx = Math.round(drag.ox + dx), ny = Math.round(drag.oy + dy);
+          if (st.snapEnabled) {
+            let bdx = 46, sx = nx, lx: any = null;
+            tX.forEach((t) => {
+              [[nx, t.pos], [nx + l.w, t.pos - l.w], [nx + l.w / 2, t.pos - l.w / 2]].forEach(([e0, sn]) => {
+                const d = Math.abs(e0 - t.pos); if (d < bdx) { bdx = d; sx = Math.round(sn); lx = { axis: 'x', pos: t.pos, kind: t.kind }; }
+              });
+            });
+            let bdy = 46, sy = ny, ly: any = null;
+            tY.forEach((t) => {
+              [[ny, t.pos], [ny + l.h, t.pos - l.h], [ny + l.h / 2, t.pos - l.h / 2]].forEach(([e0, sn]) => {
+                const d = Math.abs(e0 - t.pos); if (d < bdy) { bdy = d; sy = Math.round(sn); ly = { axis: 'y', pos: t.pos, kind: t.kind }; }
+              });
+            });
+            nx = sx; ny = sy;
+            if (lx) snapLinesRef.current.push(lx);
+            if (ly) snapLinesRef.current.push(ly);
+          }
+          setLayers((prev) => prev.map((it, i) => (i === drag.idx ? { ...it, x: nx, y: ny } : it)));
+        } else {
+          let nw = Math.max(64, Math.round(drag.ow + dx));
+          let nh = l.lockAspect ? Math.max(64, Math.round(nw / (l.lockedRatio || 16 / 9))) : Math.max(64, Math.round(drag.oh + dy));
+          if (st.snapEnabled) {
+            let bdx = 42, sr: any = null;
+            tX.forEach((t) => { const d = Math.abs(l.x + nw - t.pos); if (d < bdx && t.pos - l.x >= 64) { bdx = d; sr = t; } });
+            if (sr) { nw = Math.round(sr.pos - l.x); snapLinesRef.current.push({ axis: 'x', pos: sr.pos, kind: sr.kind }); }
+            if (l.lockAspect) nh = Math.max(64, Math.round(nw / (l.lockedRatio || 16 / 9)));
+            else {
+              let bdy = 42, sb: any = null;
+              tY.forEach((t) => { const d = Math.abs(l.y + nh - t.pos); if (d < bdy && t.pos - l.y >= 64) { bdy = d; sb = t; } });
+              if (sb) { nh = Math.round(sb.pos - l.y); snapLinesRef.current.push({ axis: 'y', pos: sb.pos, kind: sb.kind }); }
+            }
+          }
+          setLayers((prev) => prev.map((it, i) => (i === drag.idx ? { ...it, w: nw, h: nh } : it)));
+        }
+      } else if (drag.kind === 'screen') {
+        if (drag.handle === 'move') {
+          const nx = Math.round(drag.ox + dx), ny = Math.round(drag.oy + dy);
+          setScreens((prev) => prev.map((it, i) => (i === drag.idx ? { ...it, x: nx, y: ny } : it)));
+        } else {
+          const nw = Math.max(128, Math.round(drag.ow + dx)), nh = Math.max(128, Math.round(drag.oh + dy));
+          setScreens((prev) => prev.map((it, i) => (i === drag.idx ? { ...it, w: nw, h: nh, ledPitch: 'manual' } : it)));
+        }
+      }
+    };
+    const onUp = () => {
+      snapLinesRef.current = [];
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  // ==================== LAYOUT SPLITTERS ====================
+  const startSplitter = (kind: 'left' | 'right' | 'center' | 'pvw', e: React.MouseEvent) => {
+    e.preventDefault();
+    const sx = e.clientX, sy = e.clientY;
+    const init = { ...layout };
+    const centerEl = document.getElementById('centerColumn');
+    const totalH = centerEl?.offsetHeight || 600;
+    const onMove = (ev: MouseEvent) => {
+      if (kind === 'left') setLayout((p: typeof DEFAULT_LAYOUT) => ({ ...p, leftW: Math.max(200, Math.min(440, init.leftW + (ev.clientX - sx))) }));
+      else if (kind === 'right') setLayout((p: typeof DEFAULT_LAYOUT) => ({ ...p, rightW: Math.max(270, Math.min(500, init.rightW - (ev.clientX - sx))) }));
+      else if (kind === 'center') {
+        const pct = Math.max(25, Math.min(75, init.stagePct + ((ev.clientY - sy) / Math.max(1, totalH)) * 100));
+        setLayout((p: typeof DEFAULT_LAYOUT) => ({ ...p, stagePct: Math.round(pct) }));
+      } else if (kind === 'pvw') {
+        setLayout((p: typeof DEFAULT_LAYOUT) => ({ ...p, pvwH: Math.max(140, Math.min(420, init.pvwH + (ev.clientY - sy))) }));
+      }
+    };
+    const onUp = () => { window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  // ==================== STARTUP SPLASH (CLEAN, ZERO QUICK TOOLS) ====================
+  if (showStartup) {
     return (
-      <div className="fixed inset-0 flex flex-col" style={{ background: 'var(--bg-app)', color: 'var(--text-primary)' }}>
-        <div className="h-14 px-6 flex items-center justify-between border-b" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
-          <div className="flex items-center gap-3">
-            <img src={logoUrl} className="w-8 h-8 rounded-md object-contain" alt="SVP" />
-            <span className="text-sm font-semibold tracking-wide">Stage Visual Player</span>
-          </div>
-          <button onClick={() => setModal('prefs')} className="px-2.5 py-1 text-[11px] pro-btn">偏好设置</button>
+      <div className="h-screen w-screen flex flex-col items-center justify-between p-10" style={{ background: 'radial-gradient(circle at 50% 35%, #16181f 0%, #090a0c 72%)' }}>
+        <div className="w-full flex justify-end app-drag h-6">
+          {platform !== 'darwin' && (
+            <button onClick={() => window.svpApi?.winClose()} className="app-no-drag w-7 h-6 flex items-center justify-center rounded hover:bg-rose-600/80 text-zinc-400 hover:text-white">✕</button>
+          )}
         </div>
-
-        <div className="flex-1 overflow-y-auto p-8 flex items-center justify-center">
-          <div className="w-full max-w-3xl space-y-5">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <button onClick={() => setInWorkspace(true)} className="p-5 rounded-sm border text-left flex items-center justify-between pro-btn">
-                <span className="text-sm font-semibold">新建工程</span>
-                <span style={{ color: 'var(--text-muted)' }}>→</span>
-              </button>
-              <button onClick={openProject} className="p-5 rounded-sm border text-left flex items-center justify-between pro-btn">
-                <span className="text-sm font-semibold">打开工程 (.svp)</span>
-                <span style={{ color: 'var(--text-muted)' }}>→</span>
-              </button>
-            </div>
-            <div className="rounded-sm border p-4" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}>
-              <div className="flex items-center justify-between pb-2 border-b text-xs font-semibold" style={{ borderColor: 'var(--border-subtle)' }}>
-                <span>最近工程</span><span className="mono text-[11px]" style={{ color: 'var(--text-muted)' }}>.svp</span>
-              </div>
-              <div onClick={() => setInWorkspace(true)} className="py-2.5 px-2 cursor-pointer flex items-center justify-between hover:opacity-85">
-                <div>
-                  <div className="text-xs font-semibold">默认演出工程</div>
-                  <div className="mono text-[11px]" style={{ color: 'var(--text-muted)' }}>ShowProject.svp</div>
-                </div>
-                <span className="mono text-[11px]" style={{ color: 'var(--text-secondary)' }}>进入控台 →</span>
-              </div>
-            </div>
+        <div className="flex flex-col items-center gap-5">
+          <img src={logoImg} alt="SVP" className="w-28 h-28 rounded-2xl shadow-2xl" />
+          <div className="text-center space-y-1">
+            <h1 className="text-2xl font-bold tracking-wide text-white">Stage Visual Player</h1>
+            <div className="mono text-xs" style={{ color: 'var(--text-muted)' }}>Version 3.0</div>
+          </div>
+          <div className="flex items-center gap-3 mt-4">
+            <button onClick={() => setShowStartup(false)} className="px-6 py-2.5 rounded-md text-xs font-semibold text-white" style={{ background: 'var(--accent-solid)' }}>
+              新建空白工程
+            </button>
+            <button onClick={handleOpenProject} className="px-6 py-2.5 rounded-md text-xs font-semibold pro-btn">
+              打开工程 (.svp)
+            </button>
           </div>
         </div>
-
-        <div className="h-7 px-6 border-t flex items-center justify-between text-[11px] mono" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
-          <span>STAGE VISUAL PLAYER · CHEN XING</span>
-          <span>v3.0.0-beta.1</span>
+        <div className="mono text-[10px] tracking-[0.28em]" style={{ color: 'var(--text-muted)' }}>
+          STAGE VISUAL PLAYER · CHEN XING
         </div>
       </div>
     );
   }
 
-  // ==================== MAIN WORKSPACE ====================
-  const menuList = [
+  // ==================== HELPERS FOR INSPECTOR RENDERING ====================
+  const ParamRow = ({ label, val, min, max, step = 1, unit = '%', defVal = 0, onChange }: {
+    label: string; val: number; min: number; max: number; step?: number; unit?: string; defVal?: number; onChange: (v: number) => void;
+  }) => (
+    <div className="flex items-center gap-1.5">
+      <span className="w-12 text-[11px] shrink-0 truncate" style={{ color: 'var(--text-secondary)' }}>{label}</span>
+      <input type="range" min={min} max={max} step={step} value={val} onChange={(e) => onChange(Number(e.target.value))}
+        onWheel={(e) => { e.preventDefault(); onChange(Math.max(min, Math.min(max, Math.round((val + (e.deltaY < 0 ? step : -step)) * 100) / 100))); }}
+        className="pro-slider flex-1" />
+      <input type="number" min={min} max={max} step={step} value={val} onChange={(e) => onChange(Math.max(min, Math.min(max, Number(e.target.value))))}
+        onWheel={(e) => { e.preventDefault(); onChange(Math.max(min, Math.min(max, Math.round((val + (e.deltaY < 0 ? step : -step)) * 100) / 100))); }}
+        className="pro-num w-14" />
+      <span className="text-[10px] w-3" style={{ color: 'var(--text-muted)' }}>{unit}</span>
+      <button onClick={() => onChange(defVal)} className="w-5 h-5 pro-btn text-[10px] flex items-center justify-center shrink-0">↺</button>
+    </div>
+  );
+
+  const renderColorSection = (c: ColorAdjust, setC: (next: ColorAdjust) => void) => (
+    <div className="space-y-1.5">
+      <ParamRow label="亮度" val={c.brightness} min={0} max={200} defVal={100} onChange={(v) => setC({ ...c, brightness: v })} />
+      <ParamRow label="对比度" val={c.contrast} min={0} max={200} defVal={100} onChange={(v) => setC({ ...c, contrast: v })} />
+      <ParamRow label="饱和度" val={c.saturation} min={0} max={200} defVal={100} onChange={(v) => setC({ ...c, saturation: v })} />
+      <ParamRow label="伽马值" val={c.gamma} min={0.1} max={4.0} step={0.05} unit="" defVal={2.2} onChange={(v) => setC({ ...c, gamma: v })} />
+      <ParamRow label="色温" val={c.temp} min={2000} max={10000} step={50} unit="K" defVal={6500} onChange={(v) => setC({ ...c, temp: v })} />
+      <ParamRow label="R 红" val={c.r} min={0} max={255} step={1} unit="" defVal={255} onChange={(v) => setC({ ...c, r: v })} />
+      <ParamRow label="G 绿" val={c.g} min={0} max={255} step={1} unit="" defVal={255} onChange={(v) => setC({ ...c, g: v })} />
+      <ParamRow label="B 蓝" val={c.b} min={0} max={255} step={1} unit="" defVal={255} onChange={(v) => setC({ ...c, b: v })} />
+      <ParamRow label="色相" val={c.hue} min={-180} max={180} unit="°" defVal={0} onChange={(v) => setC({ ...c, hue: v })} />
+    </div>
+  );
+
+  const activeCue = cues[activeCueIdx];
+  const cdRem = playState === 'stopped' || !activeCue ? 0 : Math.max(0, activeCue.duration - activeCue.elapsed);
+  const videoLayerIndices = layers.map((l, i) => (l.kind !== 'audio' ? i : -1)).filter((i) => i !== -1);
+  const audioLayerIndices = layers.map((l, i) => (l.kind === 'audio' ? i : -1)).filter((i) => i !== -1);
+  const anyRightTabs = panels.inspector || panels.cuelist || panels.status;
+  const anyRight = panels.preview || anyRightTabs;
+
+  // Menu items
+  const menus: Array<{ label: string; items: Array<{ text?: string; divider?: boolean; checked?: boolean; fn?: () => void }> }> = [
     {
-      label: '文件',
-      items: [
-        { text: '新建工程', fn: () => { setProjectPath(null); setProjectName('新建工程'); } },
-        { text: '打开工程', fn: openProject },
-        { text: '保存工程', fn: () => saveProject(false) },
-        { text: '导出工程', fn: () => saveProject(true) },
+      label: '文件', items: [
+        { text: '新建工程', fn: () => { setScreens([]); setLayers(createInitialLayers()); setCues(createInitialCues()); setCells({}); setProjectPath(null); showToastMsg('已新建空白工程'); } },
+        { text: '打开工程', fn: handleOpenProject },
+        { text: '保存工程', fn: () => handleSaveProject(false) },
+        { text: '导出工程', fn: () => handleSaveProject(true) },
         { divider: true },
-        { text: '备份工程快照', fn: () => saveProject(true) },
-        { text: '打包工程与素材', fn: () => saveProject(true) },
-        { divider: true },
-        { text: '导入媒体文件', fn: () => importFiles() },
-        { text: '添加 NDI 输入', fn: () => showToast('正在扫描局域网 NDI 输入…') },
-        { divider: true },
-        { text: '关闭工程并返回启动页', fn: () => setInWorkspace(false) }
+        { text: '导入媒体文件', fn: () => handleImportMedia() },
+        { text: '关闭工程并返回启动页', fn: () => { pauseAllMediaPools(); setShowStartup(true); } }
       ]
     },
     {
-      label: '编辑',
-      items: [
-        { text: '撤销', fn: () => showToast('撤销') },
-        { text: '复制', fn: () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true })) },
-        { text: '粘贴', fn: () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true })) }
+      label: '编辑', items: [
+        { text: '撤销', fn: () => showToastMsg('撤销') },
+        { text: '复制', fn: copySelection },
+        { text: '粘贴', fn: pasteSelection }
       ]
     },
     {
-      label: '视图',
-      items: [
+      label: '视图', items: [
+        { text: '预监面板', checked: panels.preview, fn: () => setPanels((p) => ({ ...p, preview: !p.preview })) },
         { text: '属性', checked: panels.inspector, fn: () => setPanels((p) => ({ ...p, inspector: !p.inspector })) },
         { text: 'CueList Pro', checked: panels.cuelist, fn: () => setPanels((p) => ({ ...p, cuelist: !p.cuelist })) },
-        { text: '播放状态', checked: panels.status, fn: () => setPanels((p) => ({ ...p, status: !p.status })) }
+        { text: '播放状态', checked: panels.status, fn: () => setPanels((p) => ({ ...p, status: !p.status })) },
+        { divider: true },
+        { text: '保存当前布局', fn: () => { try { localStorage.setItem('svp_3_layout', JSON.stringify(layout)); } catch { /* ignore */ } showToastMsg('已保存当前窗口布局'); } },
+        { text: '恢复默认布局', fn: () => { try { localStorage.removeItem('svp_3_layout'); } catch { /* ignore */ } setLayout(DEFAULT_LAYOUT); showToastMsg('已恢复默认窗口布局'); } }
       ]
     },
     {
-      label: '舞台',
-      items: [
-        { text: '添加视频 Layer', fn: () => setLayers((prev) => { const fa = prev.findIndex((l) => l.kind === 'audio'); const nl: LayerConfig = { ...prev[0], id: `l_${Date.now()}`, name: `Layer ${prev.filter((x) => x.kind === 'video').length + 1}`, x: 200, y: 120, w: 1920, h: 1080 }; const arr = [...prev]; if (fa === -1) arr.push(nl); else arr.splice(fa, 0, nl); return arr; }) },
-        { text: '添加 Audio 图层', fn: () => setLayers((prev) => [...prev, { ...prev[0], id: `a_${Date.now()}`, kind: 'audio', name: `Audio ${prev.filter((x) => x.kind === 'audio').length + 1}`, color: '#a855f7' }]) },
-        { text: '添加屏幕', fn: () => setScreens((prev) => [...prev, { id: `s_${Date.now()}`, name: `Screen ${prev.length + 1}`, x: prev.length * 1920, y: 0, w: 1920, h: 1080, displayId: null, outputLabel: '未分配', showLabel: true, color: createDefaultColor() }]) },
-        { text: '添加 Cue', fn: () => setCues((prev) => [...prev, { id: `c_${Date.now()}`, title: `Cue ${String(prev.length + 1).padStart(2, '0')}`, name: '新节目', section: 'Section', tc: '01:00:00:00', ltcEnabled: false, fadeIn: 0.5, fadeOut: 0.5, endAction: 'hold', hotkey: '', midi: '未设置', duration: 60, elapsed: 0, mode: 'PLAY', color: '#3b82f6', note: '', notes: [] }]) }
+      label: '舞台', items: [
+        { text: '添加视频 Layer', fn: () => { const n = videoLayerIndices.length + 1; setLayers((prev) => { const fa = prev.findIndex((x) => x.kind === 'audio'); const nl: LayerConfig = { ...createInitialLayers()[0], id: `l_${Date.now()}`, name: `Layer ${n}`, x: 200, y: 120 }; const cp = [...prev]; if (fa === -1) cp.push(nl); else cp.splice(fa, 0, nl); return cp; }); } },
+        { text: '添加 Audio 图层', fn: () => { const n = audioLayerIndices.length + 1; setLayers((prev) => [...prev, { ...createInitialLayers()[3], id: `a_${Date.now()}`, name: `Audio ${n}` }]); } },
+        { text: '添加屏幕', fn: () => addScreen() },
+        { text: '添加 Cue', fn: () => insertCueAt(cues.length) }
       ]
     },
     {
-      label: '播放',
-      items: [
-        { text: '播放 / 暂停', fn: () => setIsPlaying((p) => !p) },
+      label: '播放', items: [
+        { text: '播放 / 暂停', fn: () => triggerCue(activeCueIdx) },
         { text: '触发下一 Cue', fn: () => triggerCue((activeCueIdx + 1) % cues.length) },
         { text: '重置当前 Cue', fn: () => resetCue(activeCueIdx) },
         { text: '全部停止', fn: () => stopCue(activeCueIdx) }
       ]
     },
     {
-      label: '时间码',
-      items: [
+      label: '时间码', items: [
         { text: '时间码监视与输入…', fn: () => setModal('tc') },
         { text: '内部 LTC 发生器…', fn: () => setModal('ltc') }
       ]
     },
     {
-      label: '输出',
-      items: [
-        { text: '启用输出', checked: outputActive, fn: () => toggleOutputs(true) },
-        { text: '关闭输出', checked: !outputActive, fn: () => toggleOutputs(false) },
+      label: '输出', items: [
+        { text: '启用输出', fn: () => handleToggleOutputs(true) },
+        { text: '关闭输出', fn: () => handleToggleOutputs(false) },
         { divider: true },
-        { text: '导出屏幕截图', fn: exportScreenPNG },
-        { text: '导出舞台截图', fn: exportStagePNG }
+        { text: '导出屏幕截图', fn: handleExportScreenScreenshot },
+        { text: '导出舞台截图', fn: handleExportStageScreenshot }
       ]
     },
     {
-      label: '帮助',
-      items: [
+      label: '帮助', items: [
         { text: '偏好设置…', fn: () => { setPrefTab('general'); setModal('prefs'); } },
         { divider: true },
-        { text: '快捷键说明', fn: () => showToast('F: 全屏 · Space: GO · Ctrl+C/V: 复制粘贴') },
-        { text: '关于 Stage Visual Player', fn: () => showToast('Stage Visual Player 3.0.0-beta.1') }
+        { text: '关于 Stage Visual Player', fn: () => showToastMsg('Stage Visual Player 3.0 · Chen Xing') }
       ]
     }
   ];
 
-  const videoLayers = layers.map((l, i) => (l.kind === 'video' ? i : -1)).filter((i) => i !== -1);
-  const audioLayers = layers.map((l, i) => (l.kind === 'audio' ? i : -1)).filter((i) => i !== -1);
-  const selCellObj = layers[selectedCell.layerIdx] && cues[selectedCell.cueIdx] ? cells[`${layers[selectedCell.layerIdx].id}_${cues[selectedCell.cueIdx].id}`] : undefined;
-  const selCellMedia = selCellObj ? allMedia.find((m) => m.id === selCellObj.mediaId) || null : null;
+  const addScreen = () => {
+    const idx = screens.length + 1;
+    const last = screens[screens.length - 1];
+    const sc: ScreenConfig = {
+      id: `s_${Date.now()}`,
+      name: `Screen ${idx}`,
+      x: last ? last.x + last.w : 0,
+      y: 0,
+      w: 2816,
+      h: 768,
+      rotation: 0,
+      ledPitch: 'p3.91',
+      widthM: 11,
+      heightM: 3,
+      showGrid: true,
+      gridW: 128,
+      gridH: 128,
+      displayId: displays[1]?.id ?? null,
+      outputLabel: displays[1]?.label ?? '未分配',
+      showLabel: true,
+      showCoords: true,
+      color: createDefaultColor()
+    };
+    setScreens((prev) => [...prev, sc]);
+    setSelectedScreenIdx(screens.length);
+    setStageMode('screen');
+    setInspectorTarget('screen');
+  };
+
+  const insertCueAt = (pos: number) => {
+    const n = cues.length + 1;
+    const nc: CueConfig = {
+      id: `c_${Date.now()}`, title: `Cue ${String(n).padStart(2, '0')}`, name: '新节目', section: '主演出',
+      tc: '01:00:00:00', ltcEnabled: false, fadeIn: 0.5, fadeOut: 0.5, endAction: 'hold',
+      jumpTargetCueId: cues[0]?.id || '', hotkey: '', midi: '未设置', duration: 60, elapsed: 0,
+      mode: 'PLAY', color: CUE_PALETTE[(n - 1) % CUE_PALETTE.length], note: '', notes: []
+    };
+    setCues((prev) => { const cp = [...prev]; cp.splice(pos, 0, nc); return cp; });
+    setSelectedCueIdx(pos); setInspectorTarget('cue');
+  };
+
+  const deleteCueAt = (cIdx: number) => {
+    if (cues.length <= 1 || (playState === 'playing' && cIdx === activeCueIdx)) return;
+    setCues((prev) => prev.filter((_, i) => i !== cIdx));
+    setActiveCueIdx((a) => Math.min(a, cues.length - 2));
+    setSelectedCueIdx((s) => Math.min(s, cues.length - 2));
+  };
+
+  const updateTestPatternParam = (mediaId: string, patch: Record<string, any>) => {
+    setTestMedia((prev) => prev.map((m) => (m.id === mediaId ? { ...m, params: { ...(m.params || {}), ...patch } } : m)));
+  };
+
+  const renderTestPatternEditor = (m: MediaItem | null) => {
+    if (!m?.pattern) return null;
+    const p = m.params || {};
+    if (m.pattern === 'grid') {
+      return (
+        <div className="p-2.5 rounded border space-y-2" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+          <div className="text-[11px] font-semibold" style={{ color: 'var(--accent)' }}>十字线与安全框参数</div>
+          <ParamRow label="安全框" val={p.safePct ?? 86} min={50} max={98} defVal={86} onChange={(v) => updateTestPatternParam(m.id, { safePct: v })} />
+          <ParamRow label="线粗" val={p.lineWidth ?? 2} min={1} max={12} unit="px" defVal={2} onChange={(v) => updateTestPatternParam(m.id, { lineWidth: v })} />
+          <ParamRow label="网格" val={p.gridStep ?? 128} min={32} max={256} step={16} unit="px" defVal={128} onChange={(v) => updateTestPatternParam(m.id, { gridStep: v })} />
+          <div className="flex items-center justify-between"><span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>线条颜色</span><input type="color" value={p.lineColor || '#38bdf8'} onChange={(e) => updateTestPatternParam(m.id, { lineColor: e.target.value })} className="w-8 h-5 bg-transparent border-0" /></div>
+        </div>
+      );
+    }
+    if (m.pattern === 'solid') {
+      return (
+        <div className="p-2.5 rounded border space-y-2" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+          <div className="text-[11px] font-semibold" style={{ color: 'var(--accent)' }}>纯色自定义</div>
+          <div className="flex items-center justify-between">
+            <span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>输出颜色</span>
+            <div className="flex items-center gap-1.5">
+              {['#ffffff', '#ff0000', '#00ff00', '#0000ff', '#808080', '#000000'].map((c) => (
+                <button key={c} onClick={() => updateTestPatternParam(m.id, { color: c })} className="w-4 h-4 rounded-sm border border-white/30" style={{ background: c }} />
+              ))}
+              <input type="color" value={p.color || '#ffffff'} onChange={(e) => updateTestPatternParam(m.id, { color: e.target.value })} className="w-6 h-5 bg-transparent border-0" />
+            </div>
+          </div>
+        </div>
+      );
+    }
+    if (m.pattern === 'screenid') {
+      return (
+        <div className="p-2.5 rounded border space-y-2" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+          <div className="text-[11px] font-semibold" style={{ color: 'var(--accent)' }}>屏幕编号参数</div>
+          <div className="grid grid-cols-2 gap-1.5">
+            <label className="block"><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>前缀</span><input value={p.prefix ?? 'SCREEN'} onChange={(e) => updateTestPatternParam(m.id, { prefix: e.target.value })} className="mt-0.5 w-full pro-input" /></label>
+            <label className="block"><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>编号</span><input type="number" min={0} max={99} value={p.screenNum ?? 1} onChange={(e) => updateTestPatternParam(m.id, { screenNum: Number(e.target.value) })} className="mt-0.5 w-full pro-num" /></label>
+          </div>
+          <ParamRow label="字号" val={p.fontScale ?? 100} min={50} max={200} defVal={100} onChange={(v) => updateTestPatternParam(m.id, { fontScale: v })} />
+        </div>
+      );
+    }
+    if (m.pattern === 'grayscale') {
+      return (
+        <div className="p-2.5 rounded border space-y-2" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+          <div className="text-[11px] font-semibold" style={{ color: 'var(--accent)' }}>灰阶参数</div>
+          <ParamRow label="阶数" val={p.steps ?? 16} min={4} max={32} step={2} unit="级" defVal={16} onChange={(v) => updateTestPatternParam(m.id, { steps: v })} />
+        </div>
+      );
+    }
+    if (m.pattern === 'strobe') {
+      return (
+        <div className="p-2.5 rounded border space-y-2" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+          <div className="text-[11px] font-semibold" style={{ color: 'var(--accent)' }}>频闪同步参数</div>
+          <ParamRow label="频率" val={p.freq ?? 4} min={0.5} max={30} step={0.5} unit="Hz" defVal={4} onChange={(v) => updateTestPatternParam(m.id, { freq: v })} />
+          <ParamRow label="占空比" val={p.duty ?? 50} min={10} max={90} step={5} defVal={50} onChange={(v) => updateTestPatternParam(m.id, { duty: v })} />
+          <div className="flex items-center justify-between"><span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>闪光颜色</span><input type="color" value={p.color || '#ffffff'} onChange={(e) => updateTestPatternParam(m.id, { color: e.target.value })} className="w-8 h-5 bg-transparent border-0" /></div>
+          <div className="flex items-center justify-between"><span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>底色</span><input type="color" value={p.bgColor || '#000000'} onChange={(e) => updateTestPatternParam(m.id, { bgColor: e.target.value })} className="w-8 h-5 bg-transparent border-0" /></div>
+        </div>
+      );
+    }
+    if (m.pattern === 'radar') {
+      return (
+        <div className="p-2.5 rounded border space-y-2" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+          <div className="text-[11px] font-semibold" style={{ color: 'var(--accent)' }}>雷达扫描参数</div>
+          <div className="flex items-center gap-2">
+            <span className="w-12 text-[11px]" style={{ color: 'var(--text-secondary)' }}>模式</span>
+            <select value={p.direction || 'sector'} onChange={(e) => updateTestPatternParam(m.id, { direction: e.target.value })} className="flex-1 pro-select">
+              <option value="sector">扇形雷达 (360° 丝滑)</option>
+              <option value="horizontal">横向平滑扫描</option>
+              <option value="vertical">纵向平滑扫描</option>
+              <option value="both">横纵双向同时扫描</option>
+            </select>
+          </div>
+          <ParamRow label="速度" val={p.speed ?? 0.45} min={0.1} max={3.0} step={0.05} unit="×" defVal={0.45} onChange={(v) => updateTestPatternParam(m.id, { speed: v })} />
+          <ParamRow label="尾迹" val={p.trail ?? 58} min={15} max={90} defVal={58} onChange={(v) => updateTestPatternParam(m.id, { trail: v })} />
+          <div className="flex items-center justify-between"><span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>扫描颜色</span><input type="color" value={p.color || '#22d3ee'} onChange={(e) => updateTestPatternParam(m.id, { color: e.target.value })} className="w-8 h-5 bg-transparent border-0" /></div>
+        </div>
+      );
+    }
+    if (m.pattern === 'breathe') {
+      const cols: string[] = p.colors || ['#0ea5e9', '#6366f1', '#ec4899'];
+      return (
+        <div className="p-2.5 rounded border space-y-2" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold" style={{ color: 'var(--accent)' }}>动态呼吸渐变 ({cols.length} 色)</span>
+            <div className="flex items-center gap-1">
+              <button disabled={cols.length <= 3} onClick={() => updateTestPatternParam(m.id, { colors: cols.slice(0, -1) })} className="px-1.5 py-0.5 text-[10px] pro-btn disabled:opacity-40">-</button>
+              <button disabled={cols.length >= 7} onClick={() => updateTestPatternParam(m.id, { colors: [...cols, '#a855f7'] })} className="px-1.5 py-0.5 text-[10px] pro-btn disabled:opacity-40">+ 颜色</button>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {cols.map((c, idx) => (
+              <input key={idx} type="color" value={c} onChange={(e) => { const n = [...cols]; n[idx] = e.target.value; updateTestPatternParam(m.id, { colors: n }); }} className="w-7 h-6 rounded bg-transparent border border-white/20 cursor-pointer" />
+            ))}
+          </div>
+          <ParamRow label="速度" val={p.speed ?? 0.35} min={0.1} max={2.0} step={0.05} unit="×" defVal={0.35} onChange={(v) => updateTestPatternParam(m.id, { speed: v })} />
+          <ParamRow label="深度" val={p.depth ?? 22} min={0} max={50} defVal={22} onChange={(v) => updateTestPatternParam(m.id, { depth: v })} />
+        </div>
+      );
+    }
+    return null;
+  };
 
   return (
-    <div className="flex flex-col h-screen w-screen overflow-hidden" onClick={() => { setOpenMenu(null); setCdPopover(false); setCueCtx(null); setMediaCtx(null); }}>
-      {/* TOP BAR */}
-      <header className="h-[62px] shrink-0 border-b px-2.5 flex items-center justify-between relative z-30" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
-        <div className="flex flex-col justify-between h-full py-1 shrink-0 z-10">
+    <div className="flex flex-col h-screen w-screen overflow-hidden" onClick={() => { setOpenMenu(null); setCdPopoverOpen(false); setCtxMenu(null); }}>
+
+      {/* UNIFIED SINGLE FRAMELESS TOP BAR */}
+      <header className={`h-[62px] shrink-0 border-b px-3 flex items-center justify-between relative z-30 app-drag ${platform === 'darwin' ? 'pl-20' : ''}`} style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
+        <div className="flex flex-col justify-between h-full py-1.5 shrink-0 z-10 app-no-drag">
           <div className="flex items-center gap-2">
-            <img src={logoUrl} className="w-5 h-5 rounded-sm object-contain" alt="SVP" />
-            <span className="text-xs font-semibold tracking-wide">Stage Visual Player</span>
+            <img src={logoImg} alt="SVP" className="w-5 h-5 rounded object-contain" />
+            <span className="text-[13px] font-semibold tracking-wide" style={{ color: 'var(--text-primary)' }}>Stage Visual Player</span>
           </div>
-          <nav className="flex items-center gap-0.5 text-xs relative" onClick={(e) => e.stopPropagation()}>
-            {menuList.map((m) => (
+          <nav className="flex items-center gap-0.5 text-xs relative">
+            {menus.map((m) => (
               <div key={m.label} className="relative">
                 <button
-                  onClick={() => setOpenMenu((cur) => (cur === m.label ? null : m.label))}
+                  onClick={(e) => { e.stopPropagation(); setOpenMenu(openMenu === m.label ? null : m.label); }}
                   onMouseEnter={() => { if (openMenu && openMenu !== m.label) setOpenMenu(m.label); }}
-                  className="px-2 py-0.5 rounded-sm text-[11px]"
-                  style={openMenu === m.label ? { background: 'var(--bg-surface-hover)', color: 'var(--text-primary)' } : { color: 'var(--text-secondary)' }}
-                >
+                  className="px-2 py-0.5 rounded text-[11px]"
+                  style={openMenu === m.label ? { background: 'var(--bg-surface-hover)', color: '#fff' } : { color: 'var(--text-secondary)' }}>
                   {m.label}
                 </button>
                 {openMenu === m.label && (
-                  <div className="absolute left-0 top-6 w-52 border rounded-sm shadow-2xl py-1 z-50" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }}>
-                    {m.items.map((it: any, idx) =>
-                      it.divider ? (
-                        <div key={idx} className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
-                      ) : (
-                        <button
-                          key={idx}
-                          onClick={() => { setOpenMenu(null); it.fn(); }}
-                          className="w-full px-2.5 py-1 text-left flex items-center gap-2 text-[11px] hover:bg-blue-600/25"
-                          style={{ color: 'var(--text-primary)' }}
-                        >
-                          <span className="w-3 text-center" style={{ color: 'var(--accent)' }}>{it.checked ? '✓' : ''}</span>
-                          <span>{it.text}</span>
-                        </button>
-                      )
-                    )}
+                  <div className="absolute left-0 top-6 w-48 border rounded shadow-2xl py-1 z-50" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }}>
+                    {m.items.map((it, idx) => it.divider ? (
+                      <div key={idx} className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
+                    ) : (
+                      <button key={idx} onClick={() => { setOpenMenu(null); it.fn?.(); }} className="w-full px-2.5 py-1 text-left flex items-center gap-2 text-[11px] hover:bg-sky-500/20">
+                        <span className="w-3 text-center" style={{ color: 'var(--accent)' }}>{it.checked ? '✓' : ''}</span>
+                        <span>{it.text}</span>
+                      </button>
+                    ))}
                   </div>
                 )}
               </div>
@@ -735,638 +1400,895 @@ export const AppConsole: React.FC = () => {
           </nav>
         </div>
 
-        {/* Draggable Countdown Bar */}
-        <div ref={trackRef} className="flex-1 h-full relative mx-2 overflow-visible min-w-[260px]">
+        {/* Movable V1 Countdown Card */}
+        <div ref={cdTrackRef} className="flex-1 h-full relative mx-3 overflow-visible min-w-[260px]">
           <div
             onMouseDown={(e) => {
-              const startX = e.clientX, orig = cdLeft;
-              const move = (ev: MouseEvent) => {
-                const maxL = Math.max(0, (trackRef.current?.clientWidth || 300) - 310);
-                setCdLeft(Math.max(0, Math.min(maxL, orig + (ev.clientX - startX))));
+              e.stopPropagation();
+              const sx = e.clientX, ol = cdLeft;
+              const onM = (ev: MouseEvent) => {
+                const maxL = Math.max(0, (cdTrackRef.current?.clientWidth || 300) - 340);
+                setCdLeft(Math.max(0, Math.min(maxL, ol + (ev.clientX - sx))));
               };
-              const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); };
-              window.addEventListener('mousemove', move); window.addEventListener('mouseup', up);
+              const onU = () => { window.removeEventListener('mousemove', onM); window.removeEventListener('mouseup', onU); };
+              window.addEventListener('mousemove', onM); window.addEventListener('mouseup', onU);
             }}
-            className="absolute top-[5px] h-[50px] px-2.5 rounded-sm border flex items-center gap-2.5 cursor-grab active:cursor-grabbing shadow-md"
-            style={{ left: cdLeft, background: 'var(--bg-input)', borderColor: cdColors.border, borderWidth: '1.5px' }}
-          >
-            <div className="w-[92px] min-w-0">
-              <div className="text-[11px] font-semibold truncate">{activeCue?.name || '未播放'}</div>
-              <div className="text-[10px] mono" style={{ color: 'var(--text-muted)' }}>{activeCue?.title}</div>
+            className="app-no-drag absolute top-[6px] h-[48px] px-3 rounded border flex items-center gap-3 cursor-grab active:cursor-grabbing"
+            style={{ left: cdLeft, background: 'var(--bg-input)', borderColor: cdColors.border }}>
+            <div className="w-11 h-7 rounded-sm bg-black border overflow-hidden shrink-0" style={{ borderColor: 'var(--border-strong)' }}>
+              <canvas ref={miniThumbRef} width={44} height={28} className="w-full h-full" />
+            </div>
+            <div className="w-[96px] min-w-0">
+              <div className="text-[11px] font-semibold truncate">{playState === 'stopped' ? '未播放...' : (activeCue?.name || '未播放...')}</div>
+              <div className="text-[10px] mono" style={{ color: 'var(--text-muted)' }}>{activeCue?.title || 'Cue 01'}</div>
             </div>
             <div className="h-7 w-px" style={{ background: 'var(--border-subtle)' }} />
             <div>
               <div className="text-[9px] leading-none mb-0.5" style={{ color: 'var(--text-muted)' }}>倒计时</div>
-              <div className="mono text-lg font-bold leading-none" style={{ color: activeRem <= 5 ? cdColors.urgent : activeRem <= 10 ? cdColors.warn : cdColors.normal }}>{fmtHMS(activeRem)}</div>
+              <div className="mono text-[17px] font-bold leading-none" style={{ color: playState === 'stopped' ? 'var(--text-muted)' : cdRem <= 5 ? cdColors.urgent : cdRem <= 10 ? cdColors.warn : cdColors.normal }}>{fmtHMS(cdRem)}</div>
             </div>
             <div className="pl-0.5">
               <div className="text-[9px] leading-none mb-0.5" style={{ color: 'var(--text-muted)' }}>已播时长</div>
-              <div className="mono text-xs font-semibold leading-none mt-1" style={{ color: 'var(--text-secondary)' }}>{fmtHMS(activeCue?.elapsed || 0)}</div>
+              <div className="mono text-xs font-semibold leading-none mt-1" style={{ color: 'var(--text-secondary)' }}>{fmtHMS(playState === 'stopped' ? 0 : (activeCue?.elapsed || 0))}</div>
             </div>
-            <button onMouseDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); setCdPopover((v) => !v); }} className="w-5 h-5 rounded-sm pro-btn text-[10px]">⚙</button>
-            {cdPopover && (
-              <div onMouseDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()} className="absolute right-0 top-[54px] w-60 border rounded-sm shadow-2xl p-2.5 z-50 space-y-2 text-xs" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }}>
+            <div className="flex items-end gap-0.5 h-7">
+              <div className="w-1 h-full rounded-sm overflow-hidden flex flex-col justify-end" style={{ background: '#1c1e24' }}><div ref={cdMeterLRef} className="w-full" style={{ height: '0%', background: '#22c55e' }} /></div>
+              <div className="w-1 h-full rounded-sm overflow-hidden flex flex-col justify-end" style={{ background: '#1c1e24' }}><div ref={cdMeterRRef} className="w-full" style={{ height: '0%', background: '#22c55e' }} /></div>
+            </div>
+            <button onMouseDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); setCdPopoverOpen((o) => !o); }} className="w-5 h-5 rounded pro-btn flex items-center justify-center text-[10px]">⚙</button>
+
+            {cdPopoverOpen && (
+              <div onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()} className="absolute right-0 top-[52px] w-64 border rounded shadow-2xl p-3 z-50 space-y-2 text-xs" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }}>
                 <div className="grid grid-cols-2 gap-1.5">
-                  {(['normal', 'warn', 'urgent', 'border'] as const).map((k) => (
-                    <label key={k} className="flex items-center justify-between px-2 py-1 border rounded-sm" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}>
-                      <span>{k === 'normal' ? '正常' : k === 'warn' ? '提醒' : k === 'urgent' ? '紧急' : '描边'}</span>
-                      <input type="color" value={cdColors[k]} onChange={(e) => setCdColors((c) => ({ ...c, [k]: e.target.value }))} className="w-5 h-4 bg-transparent border-0" />
-                    </label>
-                  ))}
+                  <label className="flex items-center justify-between px-2 py-1 border rounded" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span>正常</span><input type="color" value={cdColors.normal} onChange={(e) => setCdColors((p) => ({ ...p, normal: e.target.value }))} className="w-5 h-4 bg-transparent border-0" /></label>
+                  <label className="flex items-center justify-between px-2 py-1 border rounded" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span>提醒</span><input type="color" value={cdColors.warn} onChange={(e) => setCdColors((p) => ({ ...p, warn: e.target.value }))} className="w-5 h-4 bg-transparent border-0" /></label>
+                  <label className="flex items-center justify-between px-2 py-1 border rounded" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span>紧急</span><input type="color" value={cdColors.urgent} onChange={(e) => setCdColors((p) => ({ ...p, urgent: e.target.value }))} className="w-5 h-4 bg-transparent border-0" /></label>
+                  <label className="flex items-center justify-between px-2 py-1 border rounded" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span>描边</span><input type="color" value={cdColors.border} onChange={(e) => setCdColors((p) => ({ ...p, border: e.target.value }))} className="w-5 h-4 bg-transparent border-0" /></label>
                 </div>
-                <button onClick={() => setCdLeft(8)} className="w-full py-1 pro-btn text-[11px]">复位位置</button>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button onClick={() => setCdColors({ normal: '#eceef2', warn: '#fbbf24', urgent: '#ef4444', border: '#d93870' })} className="py-1 pro-btn text-[11px]">恢复配色</button>
+                  <button onClick={() => setCdLeft(10)} className="py-1 pro-btn text-[11px]">复位位置</button>
+                </div>
               </div>
             )}
           </div>
         </div>
 
-        {/* Top Right Controls */}
-        <div className="flex flex-col justify-between h-full py-1 items-end shrink-0 z-10">
+        {/* Right Controls + Native Frameless Window Controls */}
+        <div className="flex flex-col justify-between h-full py-1.5 items-end shrink-0 z-10 app-no-drag">
           <div className="flex items-center gap-1.5">
-            <button onClick={() => setHotkeyArmed((v) => !v)} className="px-2 py-0.5 text-[11px] pro-btn flex items-center gap-1" style={hotkeyArmed ? { borderColor: 'var(--ok)', color: 'var(--ok)' } : undefined}>
+            <button onClick={() => setHotkeyArmed((a) => !a)} className="px-2 py-0.5 text-[11px] pro-btn flex items-center gap-1">
               <span className="w-1.5 h-1.5 rounded-full" style={{ background: hotkeyArmed ? 'var(--ok)' : 'var(--text-muted)' }} />
-              <span>单键触发: {hotkeyArmed ? '开' : '关'}</span>
+              <span>{hotkeyArmed ? '单键触发: 开' : '单键触发: 关'}</span>
             </button>
-            <button onClick={() => setShowLock((v) => !v)} className="px-2 py-0.5 text-[11px] pro-btn" style={showLock ? { borderColor: 'var(--warn)', color: 'var(--warn)' } : undefined}>
+            <button onClick={() => setShowLock((l) => !l)} className="px-2.5 py-0.5 text-[11px] pro-btn" style={showLock ? { borderColor: 'var(--warn)', color: 'var(--warn)' } : undefined}>
               {showLock ? '演出已锁' : '演出锁'}
             </button>
             {platform !== 'darwin' && (
-              <button onClick={() => setModal('backup')} className="px-2 py-0.5 text-[11px] pro-btn flex items-center gap-1.5">
+              <button onClick={() => setModal('backup')} className="px-2.5 py-0.5 text-[11px] pro-btn flex items-center gap-1.5">
                 <span className="w-1.5 h-1.5 rounded-full" style={{ background: backupRole === 'off' ? 'var(--text-muted)' : 'var(--ok)' }} />
                 <span>主备联机</span>
               </button>
             )}
+            {platform !== 'darwin' && (
+              <div className="flex items-center gap-1 pl-2 ml-1 border-l" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
+                <button onClick={() => window.svpApi?.winMinimize()} className="w-6 h-5 flex items-center justify-center rounded hover:bg-white/10">—</button>
+                <button onClick={() => window.svpApi?.winMaximize()} className="w-6 h-5 flex items-center justify-center rounded hover:bg-white/10">□</button>
+                <button onClick={() => window.svpApi?.winClose()} className="w-6 h-5 flex items-center justify-center rounded hover:bg-rose-600/80 hover:text-white">✕</button>
+              </div>
+            )}
           </div>
-          <div className="flex items-center gap-2">
-            <span className="mono text-[10px] font-bold" style={{ color: 'var(--ok)' }}>MASTER</span>
-            <input type="range" min={0} max={100} value={masterBrightness} onChange={(e) => setMasterBrightness(Number(e.target.value))} className="pro-slider w-16" />
-            <span className="mono text-[10px] w-7 text-right">{masterBrightness}%</span>
-            <input type="range" min={0} max={100} value={masterVolume} onChange={(e) => setMasterVolume(Number(e.target.value))} className="pro-slider w-16" />
-            <span className="mono text-[10px] w-7 text-right">{masterVolume}%</span>
-            <button onClick={() => setHold((v) => !v)} className="px-2 py-0.5 text-[10px] font-bold pro-btn" style={hold ? { background: 'var(--warn)', color: '#000' } : undefined}>HOLD</button>
-            <button onClick={() => setBlackout((v) => !v)} className="px-2 py-0.5 text-[10px] font-bold pro-btn" style={blackout ? { background: 'var(--danger)', color: '#fff' } : undefined}>BLACKOUT</button>
+          <div className="flex items-center gap-2.5">
+            <span className="mono text-[10px] font-bold tracking-wider" style={{ color: 'var(--ok)' }}>MASTER</span>
+            <div className="flex items-center gap-1">
+              <input type="range" min={0} max={100} value={masterBrightness} onChange={(e) => setMasterBrightness(Number(e.target.value))} className="pro-slider w-16" />
+              <span className="mono text-[10px] w-7 text-right" style={{ color: 'var(--text-secondary)' }}>{masterBrightness}%</span>
+            </div>
+            <div className="flex items-center gap-1">
+              <input type="range" min={0} max={100} value={masterVolume} onChange={(e) => setMasterVolume(Number(e.target.value))} className="pro-slider w-16" />
+              <span className="mono text-[10px] w-7 text-right" style={{ color: 'var(--text-secondary)' }}>{masterVolume}%</span>
+            </div>
+            <button onClick={() => setHold((h) => !h)} className="px-2.5 py-0.5 text-[10px] font-bold pro-btn tracking-wider" style={hold ? { background: 'var(--warn)', color: '#000' } : undefined}>HOLD</button>
+            <button onClick={() => setBlackout((b) => !b)} className="px-2.5 py-0.5 text-[10px] font-bold pro-btn tracking-wider" style={blackout ? { background: 'var(--danger)', color: '#fff' } : undefined}>BLACKOUT</button>
           </div>
         </div>
       </header>
 
-      {/* MAIN 3-COLUMN WORKSPACE */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* LEFT: MEDIA LIBRARY */}
-        <aside className="w-[244px] shrink-0 border-r flex flex-col min-h-0" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}>
-          <div className="h-7 px-2.5 border-b flex items-center justify-between" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
-            <span className="text-[11px] font-semibold border-b-2 h-full flex items-center" style={{ borderColor: 'var(--accent)' }}>媒体库</span>
+      {/* RESIZABLE 4-PANEL WORKSPACE */}
+      <div className="flex-1 flex min-h-0 overflow-hidden p-1" style={{ background: 'var(--bg-app)' }}>
+
+        {/* LEFT: MEDIA LIBRARY (STYLE E) */}
+        <aside style={{ width: layout.leftW, background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }} className="shrink-0 rounded border flex flex-col min-h-0 overflow-hidden">
+          <div className="h-8 px-2.5 border-b flex items-center justify-between" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
+            <span className="text-[11px] font-semibold px-2 h-full flex items-center panel-tab-active">媒体库</span>
             <div className="flex items-center gap-1">
-              <button onClick={() => { const n = prompt('新建文件夹名称：', `分组 ${folders.length + 1}`); if (n?.trim()) setFolders((f) => [...f, { id: `f_${Date.now()}`, name: n.trim(), open: true }]); }} className="text-[10px] px-1.5 py-0.5 pro-btn">+ 文件夹</button>
-              <button onClick={() => importFiles()} className="text-[10px] px-1.5 py-0.5 pro-btn">+ 导入</button>
+              <button onClick={() => {
+                const unused = userMedia.filter((m) => !usedMediaIds.has(m.id));
+                setSelectedMediaIds(new Set(unused.map((m) => m.id)));
+                showToastMsg(unused.length ? `已选中 ${unused.length} 个未使用素材` : '所有素材均已使用');
+              }} className="text-[10px] px-1.5 py-0.5 pro-btn">选未使用</button>
+              <button onClick={() => {
+                const n = window.prompt('新建文件夹：', `分组 ${mediaFolders.length + 1}`);
+                if (n?.trim()) setMediaFolders((p) => [...p, { id: `f_${Date.now()}`, name: n.trim(), open: true }]);
+              }} className="text-[10px] px-1.5 py-0.5 pro-btn">+ 文件夹</button>
+              <button onClick={() => handleImportMedia()} className="text-[10px] px-1.5 py-0.5 pro-btn">+ 导入</button>
             </div>
           </div>
-          <div className="p-2 border-b grid grid-cols-4 gap-1" style={{ borderColor: 'var(--border-subtle)' }}>
-            {(['all', 'video', 'image', 'audio'] as const).map((f) => (
-              <button key={f} onClick={() => setMediaFilter(f)} className="py-0.5 rounded-sm text-[11px]" style={mediaFilter === f ? { background: 'var(--accent)', color: '#fff' } : { background: 'var(--bg-surface)', color: 'var(--text-secondary)' }}>
-                {f === 'all' ? '全部' : f === 'video' ? '视频' : f === 'image' ? '图片' : '音频'}
-              </button>
-            ))}
-          </div>
-          <div className="flex-1 overflow-y-auto p-1.5 space-y-2" onContextMenu={(e) => { e.preventDefault(); setMediaCtx({ x: e.clientX, y: e.clientY, mediaId: null, folderId: null }); }}>
-            {/* Test Media (No reorder) */}
-            <div className="rounded-sm border overflow-hidden" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}>
-              <div className="px-2 py-1 border-b text-[11px] font-medium flex justify-between" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
-                <span>内置测试素材</span><span className="mono text-[10px]">{TEST_MEDIA.length}</span>
-              </div>
-              {TEST_MEDIA.filter((m) => mediaFilter === 'all' || m.type === mediaFilter).map((m) => (
-                <div key={m.id} draggable onDragStart={(e) => e.dataTransfer.setData('text/svp-media-id', m.id)} onClick={() => setSelectedMediaId(m.id)}
-                     className="px-2 py-1.5 flex items-center gap-2 cursor-grab border-t" style={{ borderColor: 'var(--border-subtle)', background: selectedMediaId === m.id ? 'var(--accent-soft)' : undefined }}>
-                  <span className="text-[11px] truncate">{m.name}</span>
-                </div>
+          <div className="p-2 border-b space-y-1.5" style={{ borderColor: 'var(--border-subtle)' }}>
+            <input type="text" placeholder="搜索素材…" value={mediaSearch} onChange={(e) => setMediaSearch(e.target.value)} className="w-full pro-input" />
+            <div className="grid grid-cols-4 gap-1">
+              {(['all', 'video', 'image', 'audio'] as const).map((f) => (
+                <button key={f} onClick={() => setMediaFilter(f)} className="py-1 rounded text-[11px]"
+                  style={mediaFilter === f ? { background: 'var(--accent-solid)', color: '#fff' } : { background: 'var(--bg-surface)', color: 'var(--text-secondary)' }}>
+                  {f === 'all' ? '全部' : f === 'video' ? '视频' : f === 'image' ? '图片' : '音频'}
+                </button>
               ))}
             </div>
-            {/* User Folders */}
-            {folders.map((folder) => {
-              const list = userMedia.filter((m) => m.folderId === folder.id && (mediaFilter === 'all' || m.type === mediaFilter));
+          </div>
+          <div className="flex-1 overflow-y-auto p-2 space-y-2" onContextMenu={(e) => { e.preventDefault(); setCtxMenu({ kind: 'mediaBlank', x: e.clientX, y: e.clientY }); }}>
+            {mediaFolders.map((fl) => {
+              const items = userMedia.filter((m) => m.folderId === fl.id && (mediaFilter === 'all' || m.type === mediaFilter) && (!mediaSearch || m.name.toLowerCase().includes(mediaSearch.toLowerCase())));
               return (
-                <div key={folder.id} className="rounded-sm border overflow-hidden" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}>
+                <div key={fl.id} className="space-y-1.5">
                   <div
-                    onClick={() => setFolders((fs) => fs.map((x) => (x.id === folder.id ? { ...x, open: !x.open } : x)))}
-                    onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setMediaCtx({ x: e.clientX, y: e.clientY, mediaId: null, folderId: folder.id }); }}
-                    className="px-2 py-1 border-b text-[11px] font-medium flex justify-between cursor-pointer"
-                    style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-                  >
-                    <span>{folder.open ? '▾' : '▸'} {folder.name}</span><span className="mono text-[10px]">{list.length}</span>
+                    onClick={() => setMediaFolders((p) => p.map((x) => (x.id === fl.id ? { ...x, open: !x.open } : x)))}
+                    onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setCtxMenu({ kind: 'folder', id: fl.id, x: e.clientX, y: e.clientY }); }}
+                    className="px-2 py-1 rounded flex items-center justify-between cursor-pointer hover:bg-white/5 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    <span>{fl.open ? '▾' : '▸'} {fl.name}</span>
+                    <span className="mono text-[10px]" style={{ color: 'var(--text-muted)' }}>{items.length}</span>
                   </div>
-                  {folder.open && list.map((m) => (
-                    <div
-                      key={m.id} draggable
-                      onDragStart={(e) => { e.dataTransfer.setData('text/svp-media-id', m.id); e.dataTransfer.setData('text/svp-media-reorder', m.id); }}
-                      onDragOver={(e) => e.preventDefault()}
-                      onDrop={(e) => {
-                        const dragId = e.dataTransfer.getData('text/svp-media-reorder');
-                        if (!dragId || dragId === m.id) return;
-                        e.preventDefault();
-                        setUserMedia((prev) => {
-                          const from = prev.findIndex((x) => x.id === dragId);
-                          const to = prev.findIndex((x) => x.id === m.id);
-                          if (from === -1 || to === -1) return prev;
-                          const arr = [...prev];
-                          const [moved] = arr.splice(from, 1);
-                          moved.folderId = m.folderId;
-                          arr.splice(to, 0, moved);
-                          return arr;
-                        });
-                      }}
-                      onClick={() => setSelectedMediaId(m.id)}
-                      onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setSelectedMediaId(m.id); setMediaCtx({ x: e.clientX, y: e.clientY, mediaId: m.id, folderId: folder.id }); }}
-                      className="px-2 py-1.5 flex items-center gap-2 cursor-grab border-t"
-                      style={{ borderColor: 'var(--border-subtle)', background: selectedMediaId === m.id ? 'var(--accent-soft)' : undefined }}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="text-[11px] truncate">{m.name}</div>
-                        <div className="mono text-[9px] flex gap-1.5" style={{ color: 'var(--text-muted)' }}>
-                          <span>{m.codec}</span><span>{m.res}</span><span>{fmtMS(m.duration)}</span>
+                  {fl.open && (
+                    <div className="space-y-1.5 pl-1">
+                      {items.map((m) => (
+                        <div key={m.id} id={`media_card_${m.id}`} draggable
+                          onDragStart={(e) => e.dataTransfer.setData('text/svp-media-id', m.id)}
+                          onClick={(e) => {
+                            if (e.ctrlKey || e.metaKey) setSelectedMediaIds((prev) => { const n = new Set(prev); if (n.has(m.id)) n.delete(m.id); else n.add(m.id); return n; });
+                            else setSelectedMediaIds(new Set([m.id]));
+                            setSelectedMediaId(m.id);
+                            if (!preview.locked) setPreview((p) => ({ ...p, mode: 'media', mediaId: m.id, layerIdx: -1, cueIdx: -1 }));
+                          }}
+                          onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setSelectedMediaId(m.id); setSelectedMediaIds(new Set([m.id])); setCtxMenu({ kind: 'media', id: m.id, x: e.clientX, y: e.clientY }); }}
+                          className={`media-card ${selectedMediaIds.has(m.id) ? 'selected' : ''} ${flashMediaId === m.id ? 'flash-locate' : ''}`}>
+                          <div className="w-12 h-8 rounded shrink-0 flex items-center justify-center border" style={{ background: m.type === 'audio' ? 'linear-gradient(135deg,#b45309,#1c1408)' : `linear-gradient(135deg,${m.colorA || '#0284c7'},${m.colorB || '#0f172a'})`, borderColor: 'rgba(255,255,255,0.14)' }}>
+                            {m.codec && <span className="mono text-[8px] font-bold px-1 rounded bg-black/55 text-white/90">{m.codec}</span>}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[11px] font-medium truncate">{m.name}</div>
+                            <div className="mono text-[9px] flex justify-between mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                              <span>{m.res}</span><span>{m.duration > 0 ? fmtMS(m.duration) : '静帧'}</span>
+                            </div>
+                          </div>
                         </div>
-                      </div>
+                      ))}
                     </div>
-                  ))}
+                  )}
                 </div>
               );
             })}
+
+            {/* Built-in Test Media (ZERO '测试图' badge!) */}
+            <div className="space-y-1.5 pt-1 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+              <div onClick={() => setTestOpen((o) => !o)} className="px-2 py-1 rounded flex items-center justify-between cursor-pointer hover:bg-white/5 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                <span>{testOpen ? '▾' : '▸'} 内置测试素材</span>
+                <span className="mono text-[10px]" style={{ color: 'var(--text-muted)' }}>{testMedia.length}</span>
+              </div>
+              {testOpen && (
+                <div className="space-y-1.5 pl-1">
+                  {testMedia.filter((m) => (mediaFilter === 'all' || m.type === mediaFilter) && (!mediaSearch || m.name.toLowerCase().includes(mediaSearch.toLowerCase()))).map((m) => {
+                    let bg = '#0b0d11';
+                    if (m.pattern === 'solid') bg = m.params?.color || '#ffffff';
+                    else if (m.pattern === 'grayscale') bg = 'linear-gradient(90deg,#000,#fff)';
+                    else if (m.pattern === 'bars') bg = 'linear-gradient(90deg,#ccc 14%,#cc0 28%,#0cc 42%,#0c0 56%,#c0c 70%,#c00 84%,#00c 100%)';
+                    else if (m.pattern === 'strobe') bg = 'linear-gradient(135deg,#fff 50%,#09090b 50%)';
+                    else if (m.pattern === 'radar') bg = 'radial-gradient(circle, rgba(34,211,238,0.45) 0%, #07090d 72%)';
+                    else if (m.pattern === 'breathe') bg = `linear-gradient(135deg, ${(m.params?.colors || ['#0ea5e9', '#6366f1', '#ec4899']).join(', ')})`;
+                    else if (m.pattern === 'audio') bg = 'linear-gradient(135deg,#b45309,#1c1408)';
+                    return (
+                      <div key={m.id} id={`media_card_${m.id}`} draggable
+                        onDragStart={(e) => e.dataTransfer.setData('text/svp-media-id', m.id)}
+                        onClick={() => {
+                          setSelectedMediaId(m.id); setSelectedMediaIds(new Set([m.id]));
+                          setInspectorTarget('testmedia');
+                          if (!preview.locked) setPreview((p) => ({ ...p, mode: 'media', mediaId: m.id, layerIdx: -1, cueIdx: -1 }));
+                        }}
+                        className={`media-card ${selectedMediaId === m.id ? 'selected' : ''}`}>
+                        <div className="w-12 h-8 rounded shrink-0 flex items-center justify-center border" style={{ background: bg, borderColor: 'rgba(255,255,255,0.14)' }}>
+                          {m.pattern === 'screenid' && <span className="mono text-[10px] font-bold text-white">{String(m.params?.screenNum ?? 1).padStart(2, '0')}</span>}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[11px] font-medium truncate">{m.name}</div>
+                          <div className="mono text-[9px] flex justify-between mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                            <span>{m.res}</span><span>{m.duration > 0 ? fmtMS(m.duration) : '静帧'}</span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         </aside>
 
-        {/* CENTER: STAGE PREVIEW + RUN SHOW */}
-        <main className="flex-1 flex flex-col min-w-0 min-h-0" style={{ background: 'var(--bg-app)' }}>
-          {/* Stage Preview */}
-          <section className="flex-[1.12] min-h-[210px] flex flex-col border-b relative" style={{ borderColor: 'var(--border-subtle)' }}>
-            <div className="h-7 px-2.5 border-b flex items-center justify-between gap-2" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
+        <div onMouseDown={(e) => startSplitter('left', e)} className="splitter-v" />
+
+        {/* CENTER: STAGE PREVIEW (PURE 2D) + RUN SHOW */}
+        <main id="centerColumn" className="flex-1 flex flex-col min-w-[360px] min-h-0">
+          <section style={{ height: `${layout.stagePct}%`, background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }} className="min-h-[180px] rounded border flex flex-col overflow-hidden shrink-0">
+            <div className="h-8 px-2.5 border-b flex items-center justify-between gap-2" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
               <div className="flex items-center gap-2">
-                <span className="text-[11px] font-semibold">舞台预览</span>
-                <div className="flex items-center border rounded-sm p-0.5" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}>
-                  <button onClick={() => { setStageMode('screen'); setInspectorTarget('screen'); }} className="px-2 py-0.5 rounded-sm text-[10px]" style={stageMode === 'screen' ? { background: 'var(--warn)', color: '#000' } : { color: 'var(--text-secondary)' }}>屏幕</button>
-                  <button onClick={() => setStageMode('layer')} className="px-2 py-0.5 rounded-sm text-[10px]" style={stageMode === 'layer' ? { background: 'var(--accent)', color: '#fff' } : { color: 'var(--text-secondary)' }}>Layer</button>
+                <span className="text-[11px] font-semibold px-2 h-full flex items-center panel-tab-active">舞台预览</span>
+                <div className="flex items-center border rounded p-0.5" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}>
+                  <button onClick={() => setStageMode('screen')} className="px-2.5 py-0.5 rounded-sm text-[11px] font-medium" style={stageMode === 'screen' ? { background: 'var(--warn)', color: '#000' } : { color: 'var(--text-secondary)' }}>屏幕</button>
+                  <button onClick={() => setStageMode('layer')} className="px-2.5 py-0.5 rounded-sm text-[11px] font-medium" style={stageMode === 'layer' ? { background: 'var(--accent-solid)', color: '#fff' } : { color: 'var(--text-secondary)' }}>Layer</button>
                 </div>
-                <button onClick={() => setScreens((prev) => [...prev, { id: `s_${Date.now()}`, name: `Screen ${prev.length + 1}`, x: prev.length * 1920, y: 0, w: 1920, h: 1080, displayId: null, outputLabel: '未分配', showLabel: true, color: createDefaultColor() }])} className="px-2 py-0.5 text-[10px] pro-btn">+ 屏幕</button>
+                <button onClick={addScreen} className="px-2 py-0.5 text-[11px] pro-btn">+ 屏幕</button>
               </div>
               <div className="flex items-center gap-2">
-                {stageMode === 'screen' && <button onClick={() => setScreenLocked((v) => !v)} className="px-2 py-0.5 text-[10px] pro-btn">{screenLocked ? '屏幕已锁定' : '屏幕可编辑'}</button>}
-                <label className="flex items-center gap-1 text-[10px]" style={{ color: 'var(--text-secondary)' }}><input type="checkbox" checked={snapEnabled} onChange={(e) => setSnapEnabled(e.target.checked)} /> 吸附</label>
-                <div className="flex items-center border rounded-sm text-[10px]" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}>
-                  <span className="px-1.5 mono">{Math.round(stageScale * 100)}%</span>
-                  <button onClick={() => setStageScale((s) => Math.max(0.04, s - 0.03))} className="px-1.5 py-0.5 border-l" style={{ borderColor: 'var(--border-subtle)' }}>-</button>
-                  <button onClick={() => setStageScale((s) => Math.min(0.6, s + 0.03))} className="px-1.5 py-0.5 border-l" style={{ borderColor: 'var(--border-subtle)' }}>+</button>
+                {stageMode === 'screen' && (
+                  <button onClick={() => setScreenLocked((l) => !l)} className="px-2 py-0.5 text-[10px] pro-btn">{screenLocked ? '屏幕已锁定' : '屏幕可编辑'}</button>
+                )}
+                <label className="flex items-center gap-1 text-[11px] cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
+                  <input type="checkbox" checked={snapEnabled} onChange={(e) => setSnapEnabled(e.target.checked)} className="accent-sky-400" />
+                  <span>吸附</span>
+                </label>
+                <div className="flex items-center border rounded text-[11px]" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}>
+                  <span className="px-2 mono" style={{ color: 'var(--text-secondary)' }}>{zoomLabel}</span>
+                  <button onClick={() => zoomStageBy(0.85)} className="px-1.5 py-0.5 border-l" style={{ borderColor: 'var(--border-subtle)' }}>-</button>
+                  <button onClick={() => zoomStageBy(1.18)} className="px-1.5 py-0.5 border-l" style={{ borderColor: 'var(--border-subtle)' }}>+</button>
+                  <button onClick={resetStageCamera} className="px-2 py-0.5 border-l" style={{ borderColor: 'var(--border-subtle)' }}>回到原点</button>
                 </div>
               </div>
             </div>
-            <div className="flex-1 stage-grid relative overflow-hidden">
-              <canvas ref={stageCanvasRef} className="w-full h-full block" />
+
+            <div className="flex-1 flex min-h-0 overflow-hidden">
+              <div className="flex-1 stage-grid relative overflow-hidden">
+                <canvas
+                  ref={stageCanvasRef}
+                  onMouseDown={handleStageMouseDown}
+                  onWheel={(e) => { const r = e.currentTarget.getBoundingClientRect(); zoomStageBy(e.deltaY < 0 ? 1.12 : 0.89, e.clientX - r.left, e.clientY - r.top); }}
+                  onContextMenu={(e) => {
+                    e.preventDefault(); e.stopPropagation();
+                    if (stageMode === 'screen' && screens[selectedScreenIdx]) setCtxMenu({ kind: 'stageScreen', sIdx: selectedScreenIdx, x: e.clientX, y: e.clientY });
+                    else if (stageMode === 'layer' && layers[selectedLayerIdx]) setCtxMenu({ kind: 'stageLayer', lIdx: selectedLayerIdx, x: e.clientX, y: e.clientY });
+                  }}
+                  className="w-full h-full block"
+                />
+                <div ref={stageBadgeRef} className="absolute top-2 left-2.5 px-2 py-0.5 rounded text-[10px] mono pointer-events-none border" style={{ background: 'rgba(16,17,20,0.85)', borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }} />
+              </div>
+
+              {/* STYLE F CALIBRATED REAL-dB VERTICAL VU METER */}
+              <div className="w-[54px] shrink-0 border-l flex flex-col items-center py-2 px-1.5" style={{ background: '#101114', borderColor: 'var(--border-subtle)' }}>
+                <div ref={vuPeakRef} className="mono text-[9px] font-semibold mb-1 leading-none" style={{ color: 'var(--text-muted)' }}>-∞ dB</div>
+                <div className="flex-1 w-full flex items-stretch justify-center gap-1 min-h-0">
+                  <div className="flex flex-col justify-between items-end pr-0.5 mono text-[8px] leading-none" style={{ color: 'var(--text-muted)' }}>
+                    <span>0</span><span>-6</span><span>-12</span><span>-24</span><span>-48</span><span>-60</span>
+                  </div>
+                  <div className="vu-bar-track"><div className="vu-bar-gradient" /><div ref={vuMaskLRef} className="vu-bar-mask" style={{ height: '100%' }} /></div>
+                  <div className="vu-bar-track"><div className="vu-bar-gradient" /><div ref={vuMaskRRef} className="vu-bar-mask" style={{ height: '100%' }} /></div>
+                </div>
+                <div className="flex items-center justify-end w-full pr-1 gap-2 mt-1 mono text-[8px]" style={{ color: 'var(--text-muted)' }}><span>L</span><span>R</span></div>
+              </div>
             </div>
           </section>
 
-          {/* Run Show Matrix */}
-          <section className="flex-1 min-h-[210px] flex flex-col" style={{ background: 'var(--bg-panel)' }}>
-            <div className="h-7 px-2 border-b flex items-center justify-between" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
-              <span className="px-2 py-0.5 rounded-sm text-[11px] font-semibold text-white" style={{ background: 'var(--accent)' }}>Run Show 01</span>
-              <button onClick={() => triggerCue((activeCueIdx + 1) % cues.length)} className="px-2.5 py-0.5 rounded-sm text-[11px] font-semibold text-white" style={{ background: 'var(--accent)' }}>GO</button>
+          <div onMouseDown={(e) => startSplitter('center', e)} className="splitter-h" />
+
+          {/* RUN SHOW MATRIX */}
+          <section style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }} className="flex-1 min-h-[180px] rounded border flex flex-col overflow-hidden">
+            <div className="h-8 px-2.5 border-b flex items-center gap-1" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
+              {pages.map((p, i) => (
+                <button key={p.id} onClick={() => setActivePageIdx(i)} className="px-2.5 py-0.5 rounded text-[11px] font-semibold"
+                  style={i === activePageIdx ? { background: 'var(--accent-solid)', color: '#fff' } : { color: 'var(--text-secondary)' }}>
+                  {p.name}
+                </button>
+              ))}
+              <button onClick={() => {
+                const n = pages.length + 1;
+                setPages((p) => [...p, { id: `p_${Date.now()}`, name: `Run Show ${String(n).padStart(2, '0')}` }]);
+                setActivePageIdx(pages.length);
+              }} className="px-2 py-0.5 text-[11px] hover:text-white" style={{ color: 'var(--text-muted)' }}>+ 页面</button>
             </div>
-            <div className="flex-1 overflow-auto p-1.5">
-              <table className="border-separate border-spacing-1 w-full">
-                <thead>
-                  <tr>
-                    <th className="w-36 min-w-[144px] border rounded-sm p-1.5 text-left" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
-                      <div className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>Layer / Cue</div>
-                      <div className="flex gap-1.5 mt-2">
-                        <button onClick={() => setIsPlaying(true)} className="w-7 h-6 rounded-sm text-xs font-bold text-white" style={{ background: '#2563eb' }}>▶</button>
-                        <button onClick={() => stopCue(activeCueIdx)} className="w-7 h-6 rounded-sm text-xs font-bold text-white" style={{ background: '#b91c1c' }}>■</button>
-                        <button onClick={() => resetCue(activeCueIdx)} className="w-7 h-6 rounded-sm text-xs font-bold text-black" style={{ background: '#d97706' }}>↺</button>
-                      </div>
-                    </th>
-                    {cues.map((cue, cIdx) => {
-                      const isActive = cIdx === activeCueIdx;
+
+            <div className="flex-1 overflow-auto p-2">
+              <div className="w-max">
+                <table className="border-separate border-spacing-1.5">
+                  <thead>
+                    <tr>
+                      <th className="w-[152px] min-w-[152px] max-w-[152px] border rounded p-2 text-left align-top" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                        <div className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>Layer / Cue</div>
+                        <div className="flex items-center gap-1.5 mt-2">
+                          <button onClick={() => triggerCue(activeCueIdx)} className="cue-act-btn w-7 text-sky-400">{playState === 'playing' ? '⏸' : '▶'}</button>
+                          <button onClick={() => stopCue(activeCueIdx)} className="cue-act-btn w-7 text-rose-400">■</button>
+                          <button onClick={() => resetCue(activeCueIdx)} className="cue-act-btn w-7 text-amber-400">↺</button>
+                        </div>
+                      </th>
+                      {cues.map((cue, cIdx) => {
+                        const isAct = cIdx === activeCueIdx;
+                        const isSel = inspectorTarget === 'cue' && selectedCueIdx === cIdx;
+                        const isLive = isAct && playState === 'playing';
+                        return (
+                          <th key={cue.id}
+                            onClick={() => { setInspectorTarget('cue'); setSelectedCueIdx(cIdx); if (!preview.locked) setPreview((p) => ({ ...p, mode: 'cue', cueIdx: cIdx })); }}
+                            onDoubleClick={() => triggerCue(cIdx)}
+                            onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setSelectedCueIdx(cIdx); setInspectorTarget('cue'); setCtxMenu({ kind: 'cue', cIdx, x: e.clientX, y: e.clientY }); }}
+                            className="w-[152px] min-w-[152px] max-w-[152px] rounded p-2 text-left align-top cursor-pointer border"
+                            style={{ background: isAct ? '#262930' : 'var(--bg-surface)', borderColor: isSel ? 'var(--accent)' : isAct ? '#b0b6c2' : 'var(--border-subtle)' }}>
+                            <div className="h-[3px] w-full rounded-full mb-1.5" style={{ background: cue.color }} />
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[11px] font-bold truncate">{cue.title}</span>
+                              {cue.hotkey && <span className="mono text-[9px] px-1 rounded border" style={{ borderColor: 'var(--border-strong)', color: 'var(--text-secondary)' }}>{cue.hotkey}</span>}
+                            </div>
+                            <div className="flex items-center justify-between gap-1 mt-0.5">
+                              <span className="text-[10px] truncate" style={{ color: 'var(--text-secondary)' }}>{cue.name}</span>
+                              {cue.ltcEnabled && <span className="mono text-[8px] px-1 rounded shrink-0" style={{ background: 'rgba(34,197,94,0.16)', color: 'var(--ok)' }}>TC</span>}
+                            </div>
+                            <div className="grid grid-cols-3 gap-1 mt-2" onClick={(e) => e.stopPropagation()}>
+                              <button onClick={() => triggerCue(cIdx)} className="cue-act-btn text-[11px] font-bold" style={{ color: isLive ? '#22c55e' : '#3898ec' }}>{isLive ? '⏸' : '▶'}</button>
+                              <button onClick={() => stopCue(cIdx)} className="cue-act-btn text-[10px] font-bold text-rose-400">■</button>
+                              <button onClick={() => resetCue(cIdx)} className="cue-act-btn text-[11px] font-bold text-amber-400">↺</button>
+                            </div>
+                          </th>
+                        );
+                      })}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[...videoLayerIndices, ...audioLayerIndices].map((lIdx, rowPos) => {
+                      const l = layers[lIdx];
+                      const isAudio = l.kind === 'audio';
+                      const isSelL = inspectorTarget === 'layer' && selectedLayerIdx === lIdx;
                       return (
-                        <th
-                          key={cue.id}
-                          onClick={() => { setSelectedCueIdx(cIdx); setInspectorTarget('cue'); }}
-                          onDoubleClick={() => triggerCue(cIdx)}
-                          onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setSelectedCueIdx(cIdx); setCueCtx({ x: e.clientX, y: e.clientY, cIdx }); }}
-                          className="min-w-[138px] rounded-sm p-1.5 text-left align-top cursor-pointer border"
-                          style={{ background: isActive ? 'var(--bg-surface-hover)' : 'var(--bg-surface)', borderColor: inspectorTarget === 'cue' && selectedCueIdx === cIdx ? 'var(--accent)' : isActive ? '#e2e8f0' : 'var(--border-subtle)' }}
-                        >
-                          <div className="h-1 w-full rounded-sm mb-1" style={{ background: cue.color }} />
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="text-[11px] font-bold truncate">{cue.title}</span>
-                            {cue.hotkey && <span className="mono text-[9px] px-1 rounded-sm border" style={{ borderColor: 'var(--border-strong)' }}>{cue.hotkey}</span>}
-                          </div>
-                          <div className="text-[10px] truncate mt-0.5" style={{ color: 'var(--text-secondary)' }}>{cue.name}</div>
-                          <div className="flex items-center gap-1.5 mt-1.5" onClick={(e) => e.stopPropagation()}>
-                            <button onClick={() => triggerCue(cIdx)} className="flex-1 h-6 rounded-sm text-[11px] font-bold text-white" style={{ background: isActive && isPlaying ? '#16a34a' : '#2563eb' }}>{isActive && isPlaying ? '⏸' : '▶'}</button>
-                            <button onClick={() => stopCue(cIdx)} className="flex-1 h-6 rounded-sm text-[11px] font-bold text-white" style={{ background: '#b91c1c' }}>■</button>
-                            <button onClick={() => resetCue(cIdx)} className="flex-1 h-6 rounded-sm text-[11px] font-bold text-black" style={{ background: '#d97706' }}>↺</button>
-                          </div>
-                        </th>
+                        <React.Fragment key={l.id}>
+                          {rowPos === videoLayerIndices.length && audioLayerIndices.length > 0 && (
+                            <tr><td colSpan={cues.length + 1} className="py-0.5"><div className="border-t" style={{ borderColor: 'var(--border-strong)' }} /></td></tr>
+                          )}
+                          <tr>
+                            <td
+                              onClick={() => { setInspectorTarget('layer'); setSelectedLayerIdx(lIdx); }}
+                              className="w-[152px] min-w-[152px] max-w-[152px] border rounded p-2 cursor-pointer"
+                              style={{ background: isSelL ? 'var(--accent-soft)' : 'var(--bg-surface)', borderColor: isSelL ? 'var(--accent)' : 'var(--border-subtle)' }}>
+                              <div className="flex items-center gap-1.5">
+                                <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: l.color }} />
+                                <span className="text-[11px] font-semibold truncate">{l.name}</span>
+                              </div>
+                              <div className="flex items-center gap-2.5 mt-1.5" onClick={(e) => e.stopPropagation()}>
+                                <button onClick={() => setLayers((p) => p.map((x, i) => (i === lIdx ? { ...x, locked: !x.locked } : x)))} style={{ color: l.locked ? 'var(--warn)' : 'var(--text-muted)' }}>🔒</button>
+                                {!isAudio && <button onClick={() => setLayers((p) => p.map((x, i) => (i === lIdx ? { ...x, visible: !x.visible } : x)))} style={{ color: l.visible ? 'var(--accent)' : 'var(--text-muted)' }}>👁</button>}
+                                <button onClick={() => setLayers((p) => p.map((x, i) => (i === lIdx ? { ...x, muted: !x.muted } : x)))} style={{ color: l.muted ? 'var(--danger)' : 'var(--text-secondary)' }}>{l.muted ? '🔇' : '🔊'}</button>
+                                <span className="ml-auto mono text-[9px]" style={{ color: 'var(--text-muted)' }}>{isAudio ? `${l.volume}%` : `${l.opacity}%`}</span>
+                              </div>
+                            </td>
+                            {cues.map((cue, cIdx) => {
+                              const cell = getCell(lIdx, cIdx);
+                              const media = cell ? findMedia(cell.mediaId) : null;
+                              const isSelC = inspectorTarget === 'cell' && selectedCell.layerIdx === lIdx && selectedCell.cueIdx === cIdx;
+                              const isActC = cIdx === activeCueIdx && !!media && playState !== 'stopped';
+                              return (
+                                <td key={cue.id}
+                                  onDragOver={(e) => e.preventDefault()}
+                                  onDrop={(e) => {
+                                    e.preventDefault();
+                                    const mid = e.dataTransfer.getData('text/svp-media-id');
+                                    const m = findMedia(mid);
+                                    if (!m) return;
+                                    const k = cellKey(lIdx, cIdx);
+                                    setCells((prev) => ({ ...prev, [k]: createCellData(m, cues[0]?.id || 'c1') }));
+                                    setSelectedCell({ layerIdx: lIdx, cueIdx: cIdx }); setInspectorTarget('cell');
+                                  }}
+                                  onClick={() => {
+                                    setInspectorTarget('cell'); setSelectedCell({ layerIdx: lIdx, cueIdx: cIdx }); setSelectedLayerIdx(lIdx);
+                                    if (!preview.locked) setPreview((p) => ({ ...p, mode: 'media', layerIdx: lIdx, cueIdx: cIdx, mediaId: cell?.mediaId || '' }));
+                                  }}
+                                  onDoubleClick={() => triggerCue(cIdx)}
+                                  onContextMenu={(e) => {
+                                    e.preventDefault(); e.stopPropagation();
+                                    setSelectedCell({ layerIdx: lIdx, cueIdx: cIdx }); setInspectorTarget('cell');
+                                    setCtxMenu({ kind: 'cell', lIdx, cIdx, x: e.clientX, y: e.clientY });
+                                  }}
+                                  className="w-[152px] min-w-[152px] max-w-[152px] h-[60px] rounded p-2 align-top cursor-pointer border"
+                                  style={{ background: isSelC ? 'var(--accent-soft)' : 'var(--bg-input)', borderColor: isSelC ? 'var(--accent)' : isActC ? 'var(--ok)' : 'var(--border-subtle)' }}>
+                                  {media && cell && (
+                                    <div className="h-full flex flex-col justify-between">
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="w-1.5 h-3.5 rounded-sm shrink-0" style={{ background: media.colorA || media.params?.color || 'var(--accent)' }} />
+                                        <span className="text-[11px] font-medium truncate">{media.name}</span>
+                                      </div>
+                                      <div className="flex items-center justify-between mono text-[10px]">
+                                        <span className="text-[9px]" style={{ color: 'var(--text-muted)' }}>{media.codec}</span>
+                                        <span id={`cell_t_${lIdx}_${cIdx}`} className="font-semibold" style={{ color: isActC ? '#fff' : 'var(--text-secondary)' }}>{fmtMS(cell.outPoint - cell.inPoint)}</span>
+                                      </div>
+                                      <div className="w-full h-[3px] rounded-full overflow-hidden" style={{ background: 'var(--bg-surface)' }}>
+                                        <div id={`cell_b_${lIdx}_${cIdx}`} className="h-full" style={{ width: '0%', background: 'var(--accent)' }} />
+                                      </div>
+                                    </div>
+                                  )}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        </React.Fragment>
                       );
                     })}
-                  </tr>
-                </thead>
-                <tbody>
-                  {[...videoLayers, ...(audioLayers.length ? [-1] : []), ...audioLayers].map((lIdx, rowKey) => {
-                    if (lIdx === -1) {
-                      return <tr key="audio-sep"><td colSpan={cues.length + 1} className="py-0.5"><div className="border-t" style={{ borderColor: 'var(--border-strong)' }} /></td></tr>;
-                    }
-                    const layer = layers[lIdx];
-                    const isAudio = layer.kind === 'audio';
-                    return (
-                      <tr key={layer.id}>
-                        <td
-                          draggable={!isAudio}
-                          onDragStart={(e) => e.dataTransfer.setData('text/svp-layer-idx', String(lIdx))}
-                          onDragOver={(e) => { if (!isAudio) e.preventDefault(); }}
-                          onDrop={(e) => {
-                            const from = Number(e.dataTransfer.getData('text/svp-layer-idx'));
-                            if (Number.isNaN(from) || from === lIdx || isAudio) return;
-                            setLayers((prev) => { const arr = [...prev]; const [m] = arr.splice(from, 1); arr.splice(lIdx, 0, m); return arr; });
-                          }}
-                          onClick={() => { setSelectedLayerIdx(lIdx); setInspectorTarget('layer'); }}
-                          className="border rounded-sm p-1.5 cursor-pointer"
-                          style={{ background: inspectorTarget === 'layer' && selectedLayerIdx === lIdx ? 'var(--accent-soft)' : 'var(--bg-surface)', borderColor: inspectorTarget === 'layer' && selectedLayerIdx === lIdx ? 'var(--accent)' : 'var(--border-subtle)' }}
-                        >
-                          <div className="flex items-center gap-1.5">
-                            <span className="w-1 h-3.5 rounded-sm shrink-0" style={{ background: layer.color }} />
-                            <span className="text-[11px] font-semibold truncate">{layer.name}</span>
-                          </div>
-                          <div className="flex items-center gap-2 mt-1.5" onClick={(e) => e.stopPropagation()}>
-                            <button onClick={() => setLayers((p) => p.map((x, i) => (i === lIdx ? { ...x, locked: !x.locked } : x)))} style={{ color: layer.locked ? 'var(--warn)' : 'var(--text-muted)' }}>
-                              <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="3" y="11" width="18" height="11" rx="2" /><path d="M7 11V7a5 5 0 0110 0v4" /></svg>
-                            </button>
-                            {!isAudio && (
-                              <button onClick={() => setLayers((p) => p.map((x, i) => (i === lIdx ? { ...x, visible: !x.visible } : x)))} style={{ color: layer.visible ? 'var(--accent)' : 'var(--text-muted)' }}>
-                                <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" /><circle cx="12" cy="12" r="3" /></svg>
-                              </button>
-                            )}
-                            <button onClick={() => setLayers((p) => p.map((x, i) => (i === lIdx ? { ...x, muted: !x.muted } : x)))} style={{ color: layer.muted ? 'var(--danger)' : 'var(--text-secondary)' }}>
-                              <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" /></svg>
-                            </button>
-                          </div>
-                        </td>
-                        {cues.map((cue, cIdx) => {
-                          const key = `${layer.id}_${cue.id}`;
-                          const cell = cells[key];
-                          const media = cell ? allMedia.find((m) => m.id === cell.mediaId) : null;
-                          const isPlayingCell = cIdx === activeCueIdx && !!media;
-                          const rem = Math.max(0, cue.duration - layer.elapsed);
-                          const pct = cue.duration > 0 ? Math.min(100, (layer.elapsed / cue.duration) * 100) : 0;
-                          const barColor = isPlayingCell && endingAlert ? (rem <= 5 ? '#ef4444' : rem <= 10 ? '#f59e0b' : '#38bdf8') : '#38bdf8';
-                          return (
-                            <td
-                              key={`${rowKey}_${cue.id}`}
-                              draggable={!!media}
-                              onDragStart={(e) => {
-                                if (isPlaying && cIdx === activeCueIdx) { e.preventDefault(); return; }
-                                e.dataTransfer.setData('text/svp-cell-key', key);
-                              }}
-                              onDragOver={(e) => e.preventDefault()}
-                              onDrop={(e) => {
-                                e.preventDefault();
-                                if (isPlaying && cIdx === activeCueIdx) return;
-                                const srcKey = e.dataTransfer.getData('text/svp-cell-key');
-                                if (srcKey && srcKey !== key && cells[srcKey]) {
-                                  setCells((prev) => { const n = { ...prev, [key]: prev[srcKey] }; delete n[srcKey]; return n; });
-                                  return;
-                                }
-                                const mid = e.dataTransfer.getData('text/svp-media-id');
-                                const m = allMedia.find((x) => x.id === mid);
-                                if (m) setCells((prev) => ({ ...prev, [key]: makeCell(m, cues[0]?.id || '', userMedia[0]?.id || '') }));
-                              }}
-                              onClick={() => { setSelectedCell({ layerIdx: lIdx, cueIdx: cIdx }); setSelectedLayerIdx(lIdx); setInspectorTarget('cell'); }}
-                              onDoubleClick={() => triggerCue(cIdx)}
-                              className="h-[60px] rounded-sm p-1.5 align-top cursor-pointer border"
-                              style={{ background: inspectorTarget === 'cell' && selectedCell.layerIdx === lIdx && selectedCell.cueIdx === cIdx ? 'var(--accent-soft)' : 'var(--bg-input)', borderColor: isPlayingCell ? 'var(--ok)' : 'var(--border-subtle)' }}
-                            >
-                              {media && (
-                                <div className="h-full flex flex-col justify-between">
-                                  <div className="text-[11px] font-medium truncate">{media.name}</div>
-                                  <div className="flex justify-between mono text-[10px] font-semibold">
-                                    <span className="text-[9px]" style={{ color: 'var(--text-secondary)' }}>{media.codec}</span>
-                                    <span>{isPlayingCell ? `${fmtMS(layer.elapsed)} / -${fmtMS(rem)}` : fmtMS(cell.outPoint - cell.inPoint)}</span>
-                                  </div>
-                                  <div className="w-full h-[4px] rounded-sm overflow-hidden" style={{ background: 'var(--bg-surface)' }}>
-                                    <div className="h-full" style={{ width: `${isPlayingCell ? pct : 0}%`, background: barColor }} />
-                                  </div>
-                                </div>
-                              )}
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="h-8 px-2.5 border-t flex items-center justify-between" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
+              <div className="flex items-center gap-2">
+                <div className="flex items-center">
+                  <button onClick={() => { const n = videoLayerIndices.length + 1; setLayers((p) => { const fa = p.findIndex((x) => x.kind === 'audio'); const nl: LayerConfig = { ...createInitialLayers()[0], id: `l_${Date.now()}`, name: `Layer ${n}`, x: 200, y: 120 }; const cp = [...p]; if (fa === -1) cp.push(nl); else cp.splice(fa, 0, nl); return cp; }); }} className="px-2 py-0.5 text-[11px] pro-btn rounded-r-none">+ 视频层</button>
+                  <button onClick={() => { if (videoLayerIndices.length <= 1) return; const l = layers[selectedLayerIdx]; if (l && l.kind === 'video') { setLayers((p) => p.filter((_, i) => i !== selectedLayerIdx)); setSelectedLayerIdx(0); } }} className="px-1.5 py-0.5 text-[11px] pro-btn border-l-0 rounded-l-none">-</button>
+                </div>
+                <div className="flex items-center">
+                  <button onClick={() => setLayers((p) => [...p, { ...createInitialLayers()[3], id: `a_${Date.now()}`, name: `Audio ${audioLayerIndices.length + 1}` }])} className="px-2 py-0.5 text-[11px] pro-btn rounded-r-none">+ 音频层</button>
+                  <button onClick={() => { const idx = audioLayerIndices[audioLayerIndices.length - 1]; if (idx !== undefined) setLayers((p) => p.filter((_, i) => i !== idx)); }} className="px-1.5 py-0.5 text-[11px] pro-btn border-l-0 rounded-l-none">-</button>
+                </div>
+                <div className="flex items-center">
+                  <button onClick={() => insertCueAt(cues.length)} className="px-2 py-0.5 text-[11px] pro-btn rounded-r-none">+ Cue</button>
+                  <button onClick={() => deleteCueAt(selectedCueIdx)} className="px-1.5 py-0.5 text-[11px] pro-btn border-l-0 rounded-l-none">-</button>
+                </div>
+                <button onClick={() => {
+                  if (isCellPlaying(selectedCell.layerIdx, selectedCell.cueIdx)) return;
+                  const k = cellKey(selectedCell.layerIdx, selectedCell.cueIdx);
+                  setCells((p) => { const n = { ...p }; delete n[k]; return n; });
+                }} className="px-2 py-0.5 text-[11px] pro-btn">清空单元格</button>
+              </div>
+              <div className="mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                {videoLayerIndices.length} Layer · {audioLayerIndices.length} Audio · {cues.length} Cue
+              </div>
             </div>
           </section>
         </main>
 
-        {/* RIGHT SIDEBAR (Toggleable via View Menu!) */}
-        {anyRightPanel && (
-          <aside className="w-[344px] shrink-0 border-l flex flex-col min-h-0" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }}>
-            <div className="h-7 px-2 border-b flex items-center gap-1" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
-              {panels.inspector && <button onClick={() => setRightTab('inspector')} className="px-2.5 h-full text-[11px] font-semibold border-b-2" style={{ borderColor: rightTab === 'inspector' ? 'var(--accent)' : 'transparent' }}>属性</button>}
-              {panels.cuelist && <button onClick={() => setRightTab('cuelist')} className="px-2.5 h-full text-[11px] font-semibold border-b-2" style={{ borderColor: rightTab === 'cuelist' ? 'var(--accent)' : 'transparent' }}>CueList Pro</button>}
-              {panels.status && <button onClick={() => setRightTab('status')} className="px-2.5 h-full text-[11px] font-semibold border-b-2" style={{ borderColor: rightTab === 'status' ? 'var(--accent)' : 'transparent' }}>播放状态</button>}
-            </div>
+        {anyRight && <div onMouseDown={(e) => startSplitter('right', e)} className="splitter-v" />}
 
-            <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5">
-              {/* INSPECTOR TAB */}
-              {rightTab === 'inspector' && inspectorTarget === 'layer' && layers[selectedLayerIdx] && (() => {
-                const l = layers[selectedLayerIdx];
-                const patchLayer = (fn: (x: LayerConfig) => LayerConfig) => setLayers((p) => p.map((x, i) => (i === selectedLayerIdx ? fn(x) : x)));
-                return (
-                  <div className="space-y-2.5">
-                    <div className="flex items-center gap-2">
-                      <span className="w-12 text-[11px]" style={{ color: 'var(--text-secondary)' }}>名称</span>
-                      <input value={l.name} onChange={(e) => patchLayer((x) => ({ ...x, name: e.target.value }))} className="flex-1 pro-select" />
-                    </div>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <label className="block"><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>缩放模式</span>
-                        <select value={l.scaleMode} onChange={(e) => patchLayer((x) => ({ ...x, scaleMode: e.target.value as ScaleMode }))} className="mt-0.5 w-full pro-select">
-                          {SCALE_MODES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
-                        </select>
-                      </label>
-                      <label className="block"><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>叠加模式</span>
-                        <select value={l.blendMode} onChange={(e) => patchLayer((x) => ({ ...x, blendMode: e.target.value as BlendMode }))} className="mt-0.5 w-full pro-select">
-                          {BLEND_MODES.map((b) => <option key={b.id} value={b.id}>{b.label}</option>)}
-                        </select>
-                      </label>
-                    </div>
-                    <ParamRow label="音量" value={l.volume} min={0} max={100} defVal={100} onChange={(v) => patchLayer((x) => ({ ...x, volume: v }))} />
-                    <ParamRow label="透明度" value={l.opacity} min={0} max={100} defVal={100} onChange={(v) => patchLayer((x) => ({ ...x, opacity: v }))} />
-                    <ParamRow label="旋转角度" value={l.rotation} min={-180} max={180} unit="°" defVal={0} onChange={(v) => patchLayer((x) => ({ ...x, rotation: v }))} />
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <label className="flex justify-between px-2 py-1 border rounded-sm" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span>W</span><input type="number" value={l.w} onChange={(e) => patchLayer((x) => ({ ...x, w: Number(e.target.value) }))} className="pro-num w-14 border-0" /></label>
-                      <label className="flex justify-between px-2 py-1 border rounded-sm" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span>H</span><input type="number" value={l.h} onChange={(e) => patchLayer((x) => ({ ...x, h: Number(e.target.value) }))} className="pro-num w-14 border-0" /></label>
-                      <label className="flex justify-between px-2 py-1 border rounded-sm" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span>X</span><input type="number" value={l.x} onChange={(e) => patchLayer((x) => ({ ...x, x: Number(e.target.value) }))} className="pro-num w-14 border-0" /></label>
-                      <label className="flex justify-between px-2 py-1 border rounded-sm" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span>Y</span><input type="number" value={l.y} onChange={(e) => patchLayer((x) => ({ ...x, y: Number(e.target.value) }))} className="pro-num w-14 border-0" /></label>
-                    </div>
-                    <label className="flex items-center gap-2 text-[11px]"><input type="checkbox" checked={l.lockAspect} onChange={(e) => patchLayer((x) => ({ ...x, lockAspect: e.target.checked, lockedRatio: x.w / Math.max(1, x.h) }))} /> 锁定等比</label>
-                    <div className="p-2 rounded-sm border space-y-1.5" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
-                      <div className="text-[11px] font-semibold">羽化</div>
-                      <ParamRow label="上羽化" value={l.feather.top} min={0} max={50} defVal={0} onChange={(v) => patchLayer((x) => ({ ...x, feather: { ...x.feather, top: v } }))} />
-                      <ParamRow label="下羽化" value={l.feather.bottom} min={0} max={50} defVal={0} onChange={(v) => patchLayer((x) => ({ ...x, feather: { ...x.feather, bottom: v } }))} />
-                      <ParamRow label="左羽化" value={l.feather.left} min={0} max={50} defVal={0} onChange={(v) => patchLayer((x) => ({ ...x, feather: { ...x.feather, left: v } }))} />
-                      <ParamRow label="右羽化" value={l.feather.right} min={0} max={50} defVal={0} onChange={(v) => patchLayer((x) => ({ ...x, feather: { ...x.feather, right: v } }))} />
-                    </div>
+        {/* RIGHT COLUMN: SILENT PREVIEW (PVW) + INSPECTOR / CUELIST / STATUS */}
+        {anyRight && (
+          <aside style={{ width: layout.rightW }} className="shrink-0 flex flex-col min-h-0 overflow-hidden">
+            {panels.preview && (
+              <section style={{ height: layout.pvwH, background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }} className="shrink-0 min-h-[140px] rounded border flex flex-col overflow-hidden">
+                <div className="h-8 px-2.5 border-b flex items-center justify-between gap-1.5" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-[11px] font-semibold px-1.5 h-full flex items-center panel-tab-active">预监</span>
+                    <span className="mono text-[9px] px-1.5 py-0.5 rounded shrink-0" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>
+                      {preview.mode === 'cue' ? '整组 Cue' : '单媒体'}
+                    </span>
                   </div>
-                );
-              })()}
-
-              {rightTab === 'inspector' && inspectorTarget === 'screen' && screens[selectedScreenIdx] && (() => {
-                const sc = screens[selectedScreenIdx];
-                const patchSc = (fn: (s: ScreenConfig) => ScreenConfig) => setScreens((p) => p.map((s, i) => (i === selectedScreenIdx ? fn(s) : s)));
-                const patchCol = (k: keyof ColorAdjust, v: number) => patchSc((s) => ({ ...s, color: { ...s.color, [k]: v } }));
-                return (
-                  <div className="space-y-2.5">
-                    <input value={sc.name} onChange={(e) => patchSc((s) => ({ ...s, name: e.target.value }))} className="w-full pro-select" />
-                    <label className="block"><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>指认物理输出</span>
-                      <select value={sc.displayId ?? ''} onChange={(e) => patchSc((s) => ({ ...s, displayId: e.target.value ? Number(e.target.value) : null }))} className="mt-0.5 w-full pro-select">
-                        <option value="">未分配</option>
-                        {displays.map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}
-                      </select>
-                    </label>
-                    <label className="flex items-center justify-between text-[11px]"><span>显示屏幕标注文字</span><input type="checkbox" checked={sc.showLabel} onChange={(e) => patchSc((s) => ({ ...s, showLabel: e.target.checked }))} /></label>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <label className="flex justify-between px-2 py-1 border rounded-sm" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span>W</span><input type="number" value={sc.w} onChange={(e) => patchSc((s) => ({ ...s, w: Math.max(320, Number(e.target.value)) }))} className="pro-num w-14 border-0" /></label>
-                      <label className="flex justify-between px-2 py-1 border rounded-sm" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span>H</span><input type="number" value={sc.h} onChange={(e) => patchSc((s) => ({ ...s, h: Math.max(240, Number(e.target.value)) }))} className="pro-num w-14 border-0" /></label>
-                      <label className="flex justify-between px-2 py-1 border rounded-sm" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span>X</span><input type="number" value={sc.x} onChange={(e) => patchSc((s) => ({ ...s, x: Number(e.target.value) }))} className="pro-num w-14 border-0" /></label>
-                      <label className="flex justify-between px-2 py-1 border rounded-sm" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span>Y</span><input type="number" value={sc.y} onChange={(e) => patchSc((s) => ({ ...s, y: Number(e.target.value) }))} className="pro-num w-14 border-0" /></label>
-                    </div>
-                    <div className="p-2 rounded-sm border space-y-1.5" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
-                      <div className="text-[11px] font-semibold">颜色调整</div>
-                      <ParamRow label="亮度" value={sc.color.brightness} min={0} max={200} defVal={100} onChange={(v) => patchCol('brightness', v)} />
-                      <ParamRow label="对比度" value={sc.color.contrast} min={0} max={200} defVal={100} onChange={(v) => patchCol('contrast', v)} />
-                      <ParamRow label="饱和度" value={sc.color.saturation} min={0} max={200} defVal={100} onChange={(v) => patchCol('saturation', v)} />
-                      <ParamRow label="伽马值" value={sc.color.gamma} min={20} max={200} defVal={100} onChange={(v) => patchCol('gamma', v)} />
-                      <ParamRow label="色温" value={sc.color.temp} min={2000} max={10000} step={50} unit="K" defVal={6500} onChange={(v) => patchCol('temp', v)} />
-                      <ParamRow label="R 红" value={sc.color.r} min={0} max={200} defVal={100} onChange={(v) => patchCol('r', v)} />
-                      <ParamRow label="G 绿" value={sc.color.g} min={0} max={200} defVal={100} onChange={(v) => patchCol('g', v)} />
-                      <ParamRow label="B 蓝" value={sc.color.b} min={0} max={200} defVal={100} onChange={(v) => patchCol('b', v)} />
-                      <ParamRow label="色相" value={sc.color.hue} min={-180} max={180} unit="°" defVal={0} onChange={(v) => patchCol('hue', v)} />
-                    </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="text-[11px]" style={{ color: 'var(--text-muted)' }} title="预监静音">🔇</span>
+                    <button onClick={() => setPreview((p) => ({ ...p, locked: !p.locked }))} className="px-1.5 py-0.5 text-[10px] pro-btn" style={preview.locked ? { color: 'var(--warn)' } : undefined}>
+                      {preview.locked ? '已锁定' : '跟随'}
+                    </button>
+                    <button onClick={() => setPanels((p) => ({ ...p, preview: false }))} className="w-5 h-5 flex items-center justify-center rounded hover:bg-white/10 text-[10px]" style={{ color: 'var(--text-muted)' }}>✕</button>
                   </div>
-                );
-              })()}
+                </div>
+                <div className="flex-1 stage-grid relative overflow-hidden min-h-0">
+                  <canvas ref={pvwCanvasRef} className="w-full h-full block" />
+                </div>
+                <div className="h-7 px-2 border-t flex items-center gap-2 shrink-0" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
+                  <button onClick={() => setPreview((p) => ({ ...p, playing: !p.playing }))} className="cue-act-btn w-6 h-5 text-[10px]" style={{ color: 'var(--accent)' }}>{preview.playing ? '⏸' : '▶'}</button>
+                  <input type="range" min={0} max={60} step={0.25} value={previewElapsedRef.current} onChange={(e) => { previewElapsedRef.current = Number(e.target.value); setPvwTimeDisplay(fmtMS(previewElapsedRef.current)); }} className="pro-slider flex-1" />
+                  <span className="mono text-[10px] shrink-0" style={{ color: 'var(--text-secondary)' }}>{pvwTimeDisplay}</span>
+                </div>
+              </section>
+            )}
 
-              {rightTab === 'inspector' && inspectorTarget === 'cue' && cues[selectedCueIdx] && (() => {
-                const q = cues[selectedCueIdx];
-                const patchCue = (fn: (c: CueConfig) => CueConfig) => setCues((p) => p.map((c, i) => (i === selectedCueIdx ? fn(c) : c)));
-                return (
-                  <div className="space-y-2.5">
-                    <div className="flex items-center gap-2"><span className="w-16 text-[11px]">Cue 名称</span><input value={q.title} onChange={(e) => patchCue((c) => ({ ...c, title: e.target.value }))} className="flex-1 pro-select" /></div>
-                    <div className="flex items-center gap-2"><span className="w-16 text-[11px]">节目名</span><input value={q.name} onChange={(e) => patchCue((c) => ({ ...c, name: e.target.value }))} className="flex-1 pro-select" /></div>
-                    <div className="grid grid-cols-6 gap-1">{CUE_PALETTE.map((hex) => <button key={hex} onClick={() => patchCue((c) => ({ ...c, color: hex }))} className="h-5 rounded-sm" style={{ background: hex, outline: q.color === hex ? '2px solid #fff' : 'none' }} />)}</div>
-                    <div className="flex items-center gap-1.5">
-                      <span className="w-16 text-[11px]">淡入/淡出</span>
-                      <input type="number" step={0.1} value={q.fadeIn} onChange={(e) => patchCue((c) => ({ ...c, fadeIn: Number(e.target.value) }))} className="pro-num flex-1 py-1" />
-                      <input type="number" step={0.1} value={q.fadeOut} onChange={(e) => patchCue((c) => ({ ...c, fadeOut: Number(e.target.value) }))} className="pro-num flex-1 py-1" />
-                      <span>秒</span>
-                    </div>
-                    <div className="flex items-center gap-2"><span className="w-16 text-[11px]">结束行为</span><select value={q.endAction} onChange={(e) => patchCue((c) => ({ ...c, endAction: e.target.value as CueEndAction }))} className="flex-1 pro-select">{CUE_END_ACTIONS.map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}</select></div>
-                    <div className="flex items-center justify-between"><span className="text-[11px]">触发快捷键</span><input value={q.hotkey} maxLength={1} onChange={(e) => patchCue((c) => ({ ...c, hotkey: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '') }))} className="pro-num w-14 text-center py-0.5" /></div>
+            {panels.preview && anyRightTabs && <div onMouseDown={(e) => startSplitter('pvw', e)} className="splitter-h" />}
+
+            {anyRightTabs && (
+              <section style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }} className="flex-1 min-h-[160px] rounded border flex flex-col min-h-0 overflow-hidden">
+                <div className="h-8 px-1.5 border-b flex items-center gap-0.5" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
+                  {panels.inspector && <button onClick={() => setRightTab('inspector')} className={`px-3 h-full text-[11px] font-semibold ${rightTab === 'inspector' ? 'panel-tab-active' : ''}`} style={rightTab !== 'inspector' ? { color: 'var(--text-secondary)' } : undefined}>属性</button>}
+                  {panels.cuelist && <button onClick={() => setRightTab('cuelist')} className={`px-3 h-full text-[11px] font-semibold ${rightTab === 'cuelist' ? 'panel-tab-active' : ''}`} style={rightTab !== 'cuelist' ? { color: 'var(--text-secondary)' } : undefined}>CueList Pro</button>}
+                  {panels.status && <button onClick={() => setRightTab('status')} className={`px-3 h-full text-[11px] font-semibold ${rightTab === 'status' ? 'panel-tab-active' : ''}`} style={rightTab !== 'status' ? { color: 'var(--text-secondary)' } : undefined}>播放状态</button>}
+                </div>
+
+                {/* INSPECTOR TAB */}
+                {rightTab === 'inspector' && (
+                  <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
+                    {inspectorTarget === 'testmedia' && renderTestPatternEditor(findMedia(selectedMediaId))}
+
+                    {inspectorTarget === 'screen' && screens[selectedScreenIdx] && (() => {
+                      const sc = screens[selectedScreenIdx];
+                      const preset = LED_PITCH_PRESETS.find((p) => p.id === sc.ledPitch) || LED_PITCH_PRESETS[0];
+                      const updateSc = (patch: Partial<ScreenConfig>) => setScreens((prev) => prev.map((x, i) => (i === selectedScreenIdx ? { ...x, ...patch } : x)));
+                      return (
+                        <div className="space-y-2.5">
+                          <div className="flex items-center gap-2"><span className="w-12 text-[11px]" style={{ color: 'var(--text-secondary)' }}>名称</span><input value={sc.name} onChange={(e) => updateSc({ name: e.target.value })} className="flex-1 pro-input" /></div>
+                          <div className="flex items-center gap-2">
+                            <span className="w-12 text-[11px]" style={{ color: 'var(--text-secondary)' }}>输出口</span>
+                            <select value={sc.displayId ?? ''} onChange={(e) => updateSc({ displayId: e.target.value ? Number(e.target.value) : null })} className="flex-1 pro-select">
+                              <option value="">未分配</option>
+                              {displays.map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}
+                            </select>
+                          </div>
+
+                          {/* LED Pitch Calculator + 128x128 Pixel Grid */}
+                          <div className="rounded border overflow-hidden" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                            <button onClick={() => toggleAcc('sLed')} className="w-full px-3 py-2 flex items-center justify-between text-[11px] font-semibold">
+                              <span>LED 屏规格与像素网格</span><span>{acc.sLed ? '▾' : '▸'}</span>
+                            </button>
+                            {acc.sLed && (
+                              <div className="p-2.5 pt-2 space-y-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                                <div className="flex items-center gap-1.5">
+                                  <span className="w-12 text-[11px]" style={{ color: 'var(--text-secondary)' }}>点间距</span>
+                                  <select value={sc.ledPitch} onChange={(e) => {
+                                    const pr = LED_PITCH_PRESETS.find((x) => x.id === e.target.value);
+                                    if (pr && pr.pxPerM > 0) updateSc({ ledPitch: pr.id, w: Math.round(sc.widthM * pr.pxPerM), h: Math.round(sc.heightM * pr.pxPerM) });
+                                    else updateSc({ ledPitch: e.target.value });
+                                  }} className="flex-1 pro-select">
+                                    {LED_PITCH_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+                                  </select>
+                                </div>
+                                {sc.ledPitch !== 'manual' && (
+                                  <div className="grid grid-cols-2 gap-1.5">
+                                    <label className="flex justify-between px-2 py-1 rounded border" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>屏宽(米)</span><input type="number" step={0.5} min={0.5} value={sc.widthM} onChange={(e) => { const wm = Math.max(0.5, Number(e.target.value)); updateSc({ widthM: wm, w: Math.round(wm * preset.pxPerM) }); }} className="pro-num w-12 border-0" /></label>
+                                    <label className="flex justify-between px-2 py-1 rounded border" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>屏高(米)</span><input type="number" step={0.5} min={0.5} value={sc.heightM} onChange={(e) => { const hm = Math.max(0.5, Number(e.target.value)); updateSc({ heightM: hm, h: Math.round(hm * preset.pxPerM) }); }} className="pro-num w-12 border-0" /></label>
+                                  </div>
+                                )}
+                                <label className="flex items-center justify-between text-[11px]"><span>显示像素网格</span><input type="checkbox" checked={sc.showGrid} onChange={(e) => updateSc({ showGrid: e.target.checked })} /></label>
+                                <div className="grid grid-cols-2 gap-1.5">
+                                  <label className="flex justify-between px-2 py-1 rounded border" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>网格宽</span><input type="number" min={16} value={sc.gridW} onChange={(e) => updateSc({ gridW: Math.max(16, Number(e.target.value)) })} className="pro-num w-12 border-0" /></label>
+                                  <label className="flex justify-between px-2 py-1 rounded border" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>网格高</span><input type="number" min={16} value={sc.gridH} onChange={(e) => updateSc({ gridH: Math.max(16, Number(e.target.value)) })} className="pro-num w-12 border-0" /></label>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <label className="flex justify-between px-2 py-1 rounded border" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>W</span><input type="number" value={sc.w} onChange={(e) => updateSc({ w: Math.max(64, Number(e.target.value)), ledPitch: 'manual' })} className="pro-num w-14 border-0" /></label>
+                            <label className="flex justify-between px-2 py-1 rounded border" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>H</span><input type="number" value={sc.h} onChange={(e) => updateSc({ h: Math.max(64, Number(e.target.value)), ledPitch: 'manual' })} className="pro-num w-14 border-0" /></label>
+                            <label className="flex justify-between px-2 py-1 rounded border" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>X</span><input type="number" value={sc.x} onChange={(e) => updateSc({ x: Number(e.target.value) })} className="pro-num w-14 border-0" /></label>
+                            <label className="flex justify-between px-2 py-1 rounded border" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>Y</span><input type="number" value={sc.y} onChange={(e) => updateSc({ y: Number(e.target.value) })} className="pro-num w-14 border-0" /></label>
+                          </div>
+                          <ParamRow label="旋转" val={sc.rotation || 0} min={-180} max={180} unit="°" defVal={0} onChange={(v) => updateSc({ rotation: v })} />
+                          <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                            <label className="flex items-center gap-1.5"><input type="checkbox" checked={sc.showLabel} onChange={(e) => updateSc({ showLabel: e.target.checked })} /> 显示标签</label>
+                            <label className="flex items-center gap-1.5"><input type="checkbox" checked={sc.showCoords} onChange={(e) => updateSc({ showCoords: e.target.checked })} /> 显示坐标</label>
+                          </div>
+                          <div className="rounded border overflow-hidden" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                            <button onClick={() => toggleAcc('sColor')} className="w-full px-3 py-2 flex items-center justify-between text-[11px] font-semibold"><span>颜色调整</span><span>{acc.sColor ? '▾' : '▸'}</span></button>
+                            {acc.sColor && <div className="p-2.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>{renderColorSection(sc.color, (next) => updateSc({ color: next }))}</div>}
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    {inspectorTarget === 'cue' && cues[selectedCueIdx] && (() => {
+                      const cue = cues[selectedCueIdx];
+                      const updateCue = (patch: Partial<CueConfig>) => setCues((prev) => prev.map((x, i) => (i === selectedCueIdx ? { ...x, ...patch } : x)));
+                      return (
+                        <div className="space-y-2.5">
+                          <div className="flex items-center gap-2"><span className="w-16 text-[11px]" style={{ color: 'var(--text-secondary)' }}>Cue 名称</span><input value={cue.title} onChange={(e) => updateCue({ title: e.target.value })} className="flex-1 pro-input" /></div>
+                          <div className="flex items-center gap-2"><span className="w-16 text-[11px]" style={{ color: 'var(--text-secondary)' }}>节目名</span><input value={cue.name} onChange={(e) => updateCue({ name: e.target.value })} className="flex-1 pro-input" /></div>
+                          <div className="rounded border overflow-hidden" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                            <button onClick={() => toggleAcc('cuePalette')} className="w-full px-3 py-2 flex items-center justify-between text-[11px] font-semibold"><span>预设颜色</span><span>{acc.cuePalette ? '▾' : '▸'}</span></button>
+                            {acc.cuePalette && <div className="p-2.5 grid grid-cols-6 gap-1.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>{CUE_PALETTE.map((hex) => <button key={hex} onClick={() => updateCue({ color: hex })} className="h-6 rounded" style={{ background: hex, outline: cue.color === hex ? '2px solid #fff' : 'none' }} />)}</div>}
+                          </div>
+                          <div className="p-2.5 rounded border space-y-2" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                            <label className="flex items-center justify-between text-[11px] font-semibold"><span>Timecode 时间码触发</span><input type="checkbox" checked={cue.ltcEnabled} onChange={(e) => updateCue({ ltcEnabled: e.target.checked })} /></label>
+                            <div className="flex items-center gap-1.5">
+                              <input value={cue.tc} onChange={(e) => updateCue({ tc: e.target.value })} className="pro-input mono flex-1 text-center font-semibold" />
+                              <button onClick={() => updateCue({ tc: extTc, ltcEnabled: true })} className="px-2 py-1 pro-btn text-[10px]">取当前时码</button>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="w-16 text-[11px]" style={{ color: 'var(--text-secondary)' }}>淡入/淡出</span>
+                            <input type="number" step={0.1} min={0} max={10} value={cue.fadeIn} onChange={(e) => updateCue({ fadeIn: Math.max(0, Number(e.target.value)) })} className="pro-num flex-1 py-1" />
+                            <input type="number" step={0.1} min={0} max={10} value={cue.fadeOut} onChange={(e) => updateCue({ fadeOut: Math.max(0, Number(e.target.value)) })} className="pro-num flex-1 py-1" />
+                            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>秒</span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className="w-16 text-[11px]" style={{ color: 'var(--text-secondary)' }}>结束行为</span>
+                            <select value={cue.endAction} onChange={(e) => updateCue({ endAction: e.target.value as CueEndAction })} className="flex-1 pro-select">
+                              {CUE_END_ACTIONS.map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}
+                            </select>
+                          </div>
+                          {cue.endAction === 'jump' && (
+                            <div className="flex items-center gap-2">
+                              <span className="w-16 text-[11px]" style={{ color: 'var(--accent)' }}>目标 Cue</span>
+                              <select value={cue.jumpTargetCueId || ''} onChange={(e) => updateCue({ jumpTargetCueId: e.target.value })} className="flex-1 pro-select" style={{ borderColor: 'var(--accent)' }}>
+                                {cues.map((q) => <option key={q.id} value={q.id}>{q.title} · {q.name}</option>)}
+                              </select>
+                            </div>
+                          )}
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>触发快捷键</span>
+                            <input type="text" maxLength={1} value={cue.hotkey} onChange={(e) => updateCue({ hotkey: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '') })} className="pro-input mono w-14 text-center font-bold" />
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    {inspectorTarget === 'layer' && layers[selectedLayerIdx] && (() => {
+                      const l = layers[selectedLayerIdx];
+                      const updateL = (patch: Partial<LayerConfig>) => setLayers((prev) => prev.map((x, i) => (i === selectedLayerIdx ? { ...x, ...patch } : x)));
+                      return (
+                        <div className="space-y-2.5">
+                          <div className="flex items-center gap-2"><span className="w-12 text-[11px]" style={{ color: 'var(--text-secondary)' }}>名称</span><input value={l.name} onChange={(e) => updateL({ name: e.target.value })} className="flex-1 pro-input" /></div>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <label className="block"><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>缩放模式</span><select value={l.scaleMode} onChange={(e) => updateL({ scaleMode: e.target.value as ScaleMode })} className="mt-0.5 w-full pro-select">{SCALE_MODES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}</select></label>
+                            <label className="block"><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>叠加模式</span><select value={l.blendMode} onChange={(e) => updateL({ blendMode: e.target.value as BlendMode })} className="mt-0.5 w-full pro-select">{BLEND_MODES.map((b) => <option key={b.id} value={b.id}>{b.label}</option>)}</select></label>
+                          </div>
+                          <ParamRow label="音量" val={l.volume} min={0} max={100} defVal={100} onChange={(v) => updateL({ volume: v })} />
+                          <ParamRow label="透明度" val={l.opacity} min={0} max={100} defVal={100} onChange={(v) => updateL({ opacity: v })} />
+                          <ParamRow label="旋转" val={l.rotation} min={-180} max={180} unit="°" defVal={0} onChange={(v) => updateL({ rotation: v })} />
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span style={{ color: 'var(--text-secondary)' }}>大小与位置</span>
+                            <label className="flex items-center gap-1.5"><input type="checkbox" checked={l.lockAspect} onChange={(e) => updateL({ lockAspect: e.target.checked, lockedRatio: l.w / Math.max(1, l.h) })} /> 锁定等比</label>
+                          </div>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <label className="flex justify-between px-2 py-1 rounded border" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>W</span><input type="number" value={l.w} onChange={(e) => updateL({ w: Number(e.target.value) })} className="pro-num w-14 border-0" /></label>
+                            <label className="flex justify-between px-2 py-1 rounded border" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>H</span><input type="number" value={l.h} onChange={(e) => updateL({ h: Number(e.target.value) })} className="pro-num w-14 border-0" /></label>
+                            <label className="flex justify-between px-2 py-1 rounded border" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>X</span><input type="number" value={l.x} onChange={(e) => updateL({ x: Number(e.target.value) })} className="pro-num w-14 border-0" /></label>
+                            <label className="flex justify-between px-2 py-1 rounded border" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>Y</span><input type="number" value={l.y} onChange={(e) => updateL({ y: Number(e.target.value) })} className="pro-num w-14 border-0" /></label>
+                          </div>
+                          <div className="rounded border overflow-hidden" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                            <button onClick={() => toggleAcc('lFeather')} className="w-full px-3 py-2 flex items-center justify-between text-[11px] font-semibold"><span>羽化</span><span>{acc.lFeather ? '▾' : '▸'}</span></button>
+                            {acc.lFeather && <div className="p-2.5 space-y-1.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                              <ParamRow label="上羽化" val={l.feather.top} min={0} max={50} onChange={(v) => updateL({ feather: { ...l.feather, top: v } })} />
+                              <ParamRow label="下羽化" val={l.feather.bottom} min={0} max={50} onChange={(v) => updateL({ feather: { ...l.feather, bottom: v } })} />
+                              <ParamRow label="左羽化" val={l.feather.left} min={0} max={50} onChange={(v) => updateL({ feather: { ...l.feather, left: v } })} />
+                              <ParamRow label="右羽化" val={l.feather.right} min={0} max={50} onChange={(v) => updateL({ feather: { ...l.feather, right: v } })} />
+                            </div>}
+                          </div>
+                          <div className="rounded border overflow-hidden" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                            <button onClick={() => toggleAcc('lKeying')} className="w-full px-3 py-2 flex items-center justify-between text-[11px] font-semibold"><span>抠像</span><span>{acc.lKeying ? '▾' : '▸'}</span></button>
+                            {acc.lKeying && <div className="p-2.5 space-y-1.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                              <label className="flex justify-between text-[11px]"><span>启用抠像</span><input type="checkbox" checked={l.keying.enabled} onChange={(e) => updateL({ keying: { ...l.keying, enabled: e.target.checked } })} /></label>
+                              <select value={l.keying.mode} onChange={(e) => updateL({ keying: { ...l.keying, mode: e.target.value as 'chroma' | 'luma' } })} className="w-full pro-select"><option value="chroma">色键抠像</option><option value="luma">亮度抠像</option></select>
+                              {l.keying.mode === 'chroma' ? (
+                                <div className="flex items-center justify-between"><span className="text-[11px]">抠像颜色</span><input type="color" value={l.keying.color} onChange={(e) => updateL({ keying: { ...l.keying, color: e.target.value } })} className="w-7 h-5 bg-transparent border-0" /></div>
+                              ) : (
+                                <select value={l.keying.lumaMode || 'black'} onChange={(e) => updateL({ keying: { ...l.keying, lumaMode: e.target.value as 'black' | 'white' } })} className="w-full pro-select"><option value="black">抠除黑底</option><option value="white">抠除白底</option></select>
+                              )}
+                              <ParamRow label="容差" val={l.keying.tolerance} min={0} max={100} defVal={25} onChange={(v) => updateL({ keying: { ...l.keying, tolerance: v } })} />
+                              <ParamRow label="柔和" val={l.keying.softness} min={0} max={100} defVal={10} onChange={(v) => updateL({ keying: { ...l.keying, softness: v } })} />
+                            </div>}
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    {inspectorTarget === 'cell' && (() => {
+                      const k = cellKey(selectedCell.layerIdx, selectedCell.cueIdx);
+                      const cell = cells[k];
+                      const media = cell ? findMedia(cell.mediaId) : null;
+                      if (!cell || !media) return null;
+                      const updateCell = (patch: Partial<CellConfig>) => setCells((prev) => ({ ...prev, [k]: { ...prev[k], ...patch } }));
+                      return (
+                        <div className="space-y-2.5">
+                          <div className="pb-1.5 border-b text-xs font-bold truncate" style={{ borderColor: 'var(--border-subtle)' }}>{media.name}</div>
+                          {renderTestPatternEditor(media)}
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <label className="block"><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>播放模式</span><select value={cell.playMode} onChange={(e) => updateCell({ playMode: e.target.value as PlayMode })} className="mt-0.5 w-full pro-select">{PLAY_MODES.map((pm) => <option key={pm.id} value={pm.id}>{pm.label}</option>)}</select></label>
+                            <label className="block"><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>缩放模式</span><select value={cell.scaleMode} onChange={(e) => updateCell({ scaleMode: e.target.value as ScaleMode })} className="mt-0.5 w-full pro-select">{SCALE_MODES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}</select></label>
+                          </div>
+                          {cell.playMode === 'jump_cue' && <select value={cell.jumpTargetCueId} onChange={(e) => updateCell({ jumpTargetCueId: e.target.value })} className="w-full pro-select" style={{ borderColor: 'var(--accent)' }}>{cues.map((q) => <option key={q.id} value={q.id}>{q.title} · {q.name}</option>)}</select>}
+                          {cell.playMode === 'jump_media' && <select value={cell.jumpTargetMediaId} onChange={(e) => updateCell({ jumpTargetMediaId: e.target.value })} className="w-full pro-select" style={{ borderColor: 'var(--accent)' }}>{userMedia.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select>}
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <label className="block"><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>叠加模式</span><select value={cell.blendMode} onChange={(e) => updateCell({ blendMode: e.target.value as BlendMode })} className="mt-0.5 w-full pro-select">{BLEND_MODES.map((b) => <option key={b.id} value={b.id}>{b.label}</option>)}</select></label>
+                            <label className="block"><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>倍速</span><select value={cell.speed} onChange={(e) => updateCell({ speed: Number(e.target.value) })} className="mt-0.5 w-full pro-select"><option value={0.5}>0.5×</option><option value={1}>1.0×</option><option value={1.5}>1.5×</option><option value={2}>2.0×</option></select></label>
+                          </div>
+                          <ParamRow label="音量" val={cell.volume} min={0} max={100} defVal={100} onChange={(v) => updateCell({ volume: v })} />
+                          <div className="rounded border overflow-hidden" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                            <button onClick={() => toggleAcc('color')} className="w-full px-3 py-2 flex items-center justify-between text-[11px] font-semibold"><span>颜色调整</span><span>{acc.color ? '▾' : '▸'}</span></button>
+                            {acc.color && <div className="p-2.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>{renderColorSection(cell.color, (next) => updateCell({ color: next }))}</div>}
+                          </div>
+                          <div className="rounded border overflow-hidden" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                            <button onClick={() => toggleAcc('crop')} className="w-full px-3 py-2 flex items-center justify-between text-[11px] font-semibold"><span>裁剪</span><span>{acc.crop ? '▾' : '▸'}</span></button>
+                            {acc.crop && <div className="p-2.5 space-y-1.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                              <ParamRow label="上裁剪" val={cell.crop.top} min={0} max={45} onChange={(v) => updateCell({ crop: { ...cell.crop, top: v } })} />
+                              <ParamRow label="下裁剪" val={cell.crop.bottom} min={0} max={45} onChange={(v) => updateCell({ crop: { ...cell.crop, bottom: v } })} />
+                              <ParamRow label="左裁剪" val={cell.crop.left} min={0} max={45} onChange={(v) => updateCell({ crop: { ...cell.crop, left: v } })} />
+                              <ParamRow label="右裁剪" val={cell.crop.right} min={0} max={45} onChange={(v) => updateCell({ crop: { ...cell.crop, right: v } })} />
+                            </div>}
+                          </div>
+                          <div className="rounded border overflow-hidden" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                            <button onClick={() => toggleAcc('feather')} className="w-full px-3 py-2 flex items-center justify-between text-[11px] font-semibold"><span>羽化</span><span>{acc.feather ? '▾' : '▸'}</span></button>
+                            {acc.feather && <div className="p-2.5 space-y-1.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                              <ParamRow label="上羽化" val={cell.feather.top} min={0} max={50} onChange={(v) => updateCell({ feather: { ...cell.feather, top: v } })} />
+                              <ParamRow label="下羽化" val={cell.feather.bottom} min={0} max={50} onChange={(v) => updateCell({ feather: { ...cell.feather, bottom: v } })} />
+                              <ParamRow label="左羽化" val={cell.feather.left} min={0} max={50} onChange={(v) => updateCell({ feather: { ...cell.feather, left: v } })} />
+                              <ParamRow label="右羽化" val={cell.feather.right} min={0} max={50} onChange={(v) => updateCell({ feather: { ...cell.feather, right: v } })} />
+                            </div>}
+                          </div>
+                          <div className="rounded border overflow-hidden" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                            <button onClick={() => toggleAcc('keying')} className="w-full px-3 py-2 flex items-center justify-between text-[11px] font-semibold"><span>抠像</span><span>{acc.keying ? '▾' : '▸'}</span></button>
+                            {acc.keying && <div className="p-2.5 space-y-1.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                              <label className="flex justify-between text-[11px]"><span>启用抠像</span><input type="checkbox" checked={cell.keying.enabled} onChange={(e) => updateCell({ keying: { ...cell.keying, enabled: e.target.checked } })} /></label>
+                              <select value={cell.keying.mode} onChange={(e) => updateCell({ keying: { ...cell.keying, mode: e.target.value as 'chroma' | 'luma' } })} className="w-full pro-select"><option value="chroma">色键抠像</option><option value="luma">亮度抠像</option></select>
+                              {cell.keying.mode === 'chroma' ? (
+                                <div className="flex items-center justify-between"><span className="text-[11px]">抠像颜色</span><input type="color" value={cell.keying.color} onChange={(e) => updateCell({ keying: { ...cell.keying, color: e.target.value } })} className="w-7 h-5 bg-transparent border-0" /></div>
+                              ) : (
+                                <select value={cell.keying.lumaMode || 'black'} onChange={(e) => updateCell({ keying: { ...cell.keying, lumaMode: e.target.value as 'black' | 'white' } })} className="w-full pro-select"><option value="black">抠除黑底</option><option value="white">抠除白底</option></select>
+                              )}
+                              <ParamRow label="容差" val={cell.keying.tolerance} min={0} max={100} defVal={25} onChange={(v) => updateCell({ keying: { ...cell.keying, tolerance: v } })} />
+                              <ParamRow label="柔和" val={cell.keying.softness} min={0} max={100} defVal={10} onChange={(v) => updateCell({ keying: { ...cell.keying, softness: v } })} />
+                            </div>}
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
-                );
-              })()}
+                )}
 
-              {rightTab === 'inspector' && inspectorTarget === 'cell' && selCellObj && selCellMedia && (() => {
-                const key = `${layers[selectedCell.layerIdx].id}_${cues[selectedCell.cueIdx].id}`;
-                const patchCell = (fn: (c: CellConfig) => CellConfig) => setCells((p) => ({ ...p, [key]: fn(p[key]) }));
-                const patchCol = (k: keyof ColorAdjust, v: number) => patchCell((c) => ({ ...c, color: { ...c.color, [k]: v } }));
-                return (
-                  <div className="space-y-2">
-                    <div className="text-xs font-bold truncate pb-1 border-b" style={{ borderColor: 'var(--border-subtle)' }}>{selCellMedia.name}</div>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <label className="block"><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>播放模式</span>
-                        <select value={selCellObj.playMode} onChange={(e) => patchCell((c) => ({ ...c, playMode: e.target.value as PlayMode }))} className="mt-0.5 w-full pro-select">{PLAY_MODES.map((pm) => <option key={pm.id} value={pm.id}>{pm.label}</option>)}</select>
-                      </label>
-                      <label className="block"><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>缩放模式</span>
-                        <select value={selCellObj.scaleMode} onChange={(e) => patchCell((c) => ({ ...c, scaleMode: e.target.value as ScaleMode }))} className="mt-0.5 w-full pro-select">{SCALE_MODES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}</select>
-                      </label>
-                    </div>
-                    {selCellObj.playMode === 'jump_cue' && (
-                      <select value={selCellObj.jumpTargetCueId} onChange={(e) => patchCell((c) => ({ ...c, jumpTargetCueId: e.target.value }))} className="w-full pro-select">
-                        {cues.map((q) => <option key={q.id} value={q.id}>{q.title} · {q.name}</option>)}
-                      </select>
-                    )}
-                    {selCellObj.playMode === 'jump_media' && (
-                      <select value={selCellObj.jumpTargetMediaId} onChange={(e) => patchCell((c) => ({ ...c, jumpTargetMediaId: e.target.value }))} className="w-full pro-select">
-                        {userMedia.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
-                      </select>
-                    )}
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <label className="block"><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>叠加模式</span>
-                        <select value={selCellObj.blendMode} onChange={(e) => patchCell((c) => ({ ...c, blendMode: e.target.value as BlendMode }))} className="mt-0.5 w-full pro-select">{BLEND_MODES.map((b) => <option key={b.id} value={b.id}>{b.label}</option>)}</select>
-                      </label>
-                      <label className="block"><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>倍速</span>
-                        <select value={selCellObj.speed} onChange={(e) => patchCell((c) => ({ ...c, speed: Number(e.target.value) }))} className="mt-0.5 w-full pro-select"><option value={0.5}>0.5×</option><option value={1}>1.0×</option><option value={1.5}>1.5×</option><option value={2}>2.0×</option></select>
-                      </label>
-                    </div>
-                    <ParamRow label="音量" value={selCellObj.volume} min={0} max={100} defVal={100} onChange={(v) => patchCell((c) => ({ ...c, volume: v }))} />
-
-                    <div className="p-2 rounded-sm border space-y-1.5" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
-                      <div className="text-[11px] font-semibold">颜色调整</div>
-                      <ParamRow label="亮度" value={selCellObj.color.brightness} min={0} max={200} defVal={100} onChange={(v) => patchCol('brightness', v)} />
-                      <ParamRow label="对比度" value={selCellObj.color.contrast} min={0} max={200} defVal={100} onChange={(v) => patchCol('contrast', v)} />
-                      <ParamRow label="饱和度" value={selCellObj.color.saturation} min={0} max={200} defVal={100} onChange={(v) => patchCol('saturation', v)} />
-                      <ParamRow label="伽马值" value={selCellObj.color.gamma} min={20} max={200} defVal={100} onChange={(v) => patchCol('gamma', v)} />
-                      <ParamRow label="色温" value={selCellObj.color.temp} min={2000} max={10000} step={50} unit="K" defVal={6500} onChange={(v) => patchCol('temp', v)} />
-                      <ParamRow label="R 红" value={selCellObj.color.r} min={0} max={200} defVal={100} onChange={(v) => patchCol('r', v)} />
-                      <ParamRow label="G 绿" value={selCellObj.color.g} min={0} max={200} defVal={100} onChange={(v) => patchCol('g', v)} />
-                      <ParamRow label="B 蓝" value={selCellObj.color.b} min={0} max={200} defVal={100} onChange={(v) => patchCol('b', v)} />
-                      <ParamRow label="色相" value={selCellObj.color.hue} min={-180} max={180} unit="°" defVal={0} onChange={(v) => patchCol('hue', v)} />
-                    </div>
-                    <div className="p-2 rounded-sm border space-y-1.5" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
-                      <div className="text-[11px] font-semibold">裁剪</div>
-                      <ParamRow label="上裁剪" value={selCellObj.crop.top} min={0} max={45} defVal={0} onChange={(v) => patchCell((c) => ({ ...c, crop: { ...c.crop, top: v } }))} />
-                      <ParamRow label="下裁剪" value={selCellObj.crop.bottom} min={0} max={45} defVal={0} onChange={(v) => patchCell((c) => ({ ...c, crop: { ...c.crop, bottom: v } }))} />
-                      <ParamRow label="左裁剪" value={selCellObj.crop.left} min={0} max={45} defVal={0} onChange={(v) => patchCell((c) => ({ ...c, crop: { ...c.crop, left: v } }))} />
-                      <ParamRow label="右裁剪" value={selCellObj.crop.right} min={0} max={45} defVal={0} onChange={(v) => patchCell((c) => ({ ...c, crop: { ...c.crop, right: v } }))} />
-                    </div>
-                    <div className="p-2 rounded-sm border space-y-1.5" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
-                      <div className="text-[11px] font-semibold">羽化</div>
-                      <ParamRow label="上羽化" value={selCellObj.feather.top} min={0} max={50} defVal={0} onChange={(v) => patchCell((c) => ({ ...c, feather: { ...c.feather, top: v } }))} />
-                      <ParamRow label="下羽化" value={selCellObj.feather.bottom} min={0} max={50} defVal={0} onChange={(v) => patchCell((c) => ({ ...c, feather: { ...c.feather, bottom: v } }))} />
-                      <ParamRow label="左羽化" value={selCellObj.feather.left} min={0} max={50} defVal={0} onChange={(v) => patchCell((c) => ({ ...c, feather: { ...c.feather, left: v } }))} />
-                      <ParamRow label="右羽化" value={selCellObj.feather.right} min={0} max={50} defVal={0} onChange={(v) => patchCell((c) => ({ ...c, feather: { ...c.feather, right: v } }))} />
-                    </div>
-                    <div className="p-2 rounded-sm border space-y-1.5" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
-                      <div className="text-[11px] font-semibold">抠像</div>
-                      <label className="flex items-center gap-1.5 text-[11px]"><input type="checkbox" checked={selCellObj.keying.enabled} onChange={(e) => patchCell((c) => ({ ...c, keying: { ...c.keying, enabled: e.target.checked } }))} /> 启用</label>
-                      <ParamRow label="容差" value={selCellObj.keying.tolerance} min={0} max={100} defVal={25} onChange={(v) => patchCell((c) => ({ ...c, keying: { ...c.keying, tolerance: v } }))} />
-                      <ParamRow label="柔和" value={selCellObj.keying.softness} min={0} max={100} defVal={10} onChange={(v) => patchCell((c) => ({ ...c, keying: { ...c.keying, softness: v } }))} />
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {/* CUELIST PRO TAB */}
-              {rightTab === 'cuelist' && (
-                <div className="space-y-2">
-                  <div className="p-2.5 rounded-sm border space-y-1" style={{ background: 'var(--bg-surface)', borderColor: 'var(--accent)' }}>
-                    <div className="text-[10px] font-semibold" style={{ color: 'var(--ok)' }}>● ON AIR · {activeCue?.title}</div>
-                    <div className="text-xs font-bold">{activeCue?.name}</div>
-                    <div className="mono text-sm font-bold" style={{ color: 'var(--ok)' }}>{fmtMS(activeRem)}</div>
-                  </div>
-                  <div className="space-y-1">
-                    {cues.map((c, idx) => (
-                      <div key={c.id} onClick={() => setCuelistCursorIdx(idx)} onDoubleClick={() => triggerCue(idx)}
-                           className="px-2 py-1 rounded-sm border flex items-center gap-2 cursor-pointer"
-                           style={{ background: idx === activeCueIdx ? 'var(--bg-surface-hover)' : 'var(--bg-input)', borderColor: idx === activeCueIdx ? '#fff' : idx === cuelistCursorIdx ? 'var(--accent)' : `${c.color}66` }}>
-                        <button onClick={(e) => { e.stopPropagation(); triggerCue(idx); }} className="px-2.5 py-0.5 rounded-sm text-[11px] font-bold" style={{ background: idx === activeCueIdx ? c.color : 'var(--bg-app)', color: idx === activeCueIdx ? '#000' : c.color, border: `1px solid ${c.color}` }}>Go</button>
+                {/* CUELIST PRO TAB */}
+                {rightTab === 'cuelist' && (
+                  <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5" style={{ background: 'var(--bg-app)' }}>
+                    {cues.map((c, i) => (
+                      <div key={c.id}
+                        onClick={() => { setSelectedCueIdx(i); if (!preview.locked) setPreview((p) => ({ ...p, mode: 'cue', cueIdx: i })); }}
+                        onDoubleClick={() => triggerCue(i)}
+                        className="px-2 py-1.5 rounded border flex items-center gap-2 cursor-pointer"
+                        style={{ background: i === activeCueIdx ? 'var(--bg-surface-hover)' : 'var(--bg-panel)', borderColor: i === activeCueIdx ? '#fff' : `${c.color}66` }}>
+                        <button onClick={(e) => { e.stopPropagation(); triggerCue(i); }} className="px-2.5 py-0.5 rounded text-[11px] font-bold" style={{ background: i === activeCueIdx ? c.color : 'var(--bg-input)', color: i === activeCueIdx ? '#000' : c.color, border: `1px solid ${c.color}` }}>Go</button>
                         <span className="mono font-bold text-[11px]" style={{ color: c.color }}>{c.title}</span>
                         <span className="text-[11px] truncate flex-1">{c.name}</span>
+                        {c.ltcEnabled && <span className="mono text-[9px]" style={{ color: 'var(--ok)' }}>{c.tc}</span>}
                       </div>
                     ))}
                   </div>
-                </div>
-              )}
+                )}
 
-              {/* PLAYBACK STATUS TAB */}
-              {rightTab === 'status' && activeCue && (
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between pb-2 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
-                    <span className="text-xs font-bold">{activeCue.title}</span>
-                    <label className="flex items-center gap-1.5 text-[11px] px-2 py-0.5 border rounded-sm" style={{ borderColor: playbackSync ? 'var(--accent)' : 'var(--border-subtle)' }}>
-                      <input type="checkbox" checked={playbackSync} onChange={(e) => setPlaybackSync(e.target.checked)} /> 同步 {playbackSync ? '开' : '关'}
-                    </label>
-                  </div>
-                  <div className="p-2 rounded-sm border space-y-1" style={{ background: 'var(--bg-surface)', borderColor: 'var(--accent)' }}>
-                    <div className="flex justify-between text-[11px]"><span>总进度</span><span className="mono">{fmtMS(activeCue.elapsed)} / {fmtMS(activeCue.duration)}</span></div>
-                    <input type="range" min={0} max={activeCue.duration} step={0.25} value={activeCue.elapsed} onChange={(e) => { const v = Number(e.target.value); setCues((p) => p.map((c, i) => (i === activeCueIdx ? { ...c, elapsed: v } : c))); setLayers((p) => p.map((l) => ({ ...l, elapsed: v }))); }} className="pro-slider w-full" />
-                  </div>
-                  {layers.map((l, idx) => (
-                    <div key={l.id} className="p-2 rounded-sm border space-y-1" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
-                      <div className="flex justify-between text-[11px]"><span>{l.name}</span><span className="mono">{fmtMS(l.elapsed)}</span></div>
-                      <input type="range" min={0} max={activeCue.duration} step={0.25} value={l.elapsed} onChange={(e) => { const v = Number(e.target.value); if (playbackSync) { setCues((p) => p.map((c, i) => (i === activeCueIdx ? { ...c, elapsed: v } : c))); setLayers((p) => p.map((x) => ({ ...x, elapsed: v }))); } else { setLayers((p) => p.map((x, i) => (i === idx ? { ...x, elapsed: v } : x))); } }} className="pro-slider w-full" />
+                {/* PLAYBACK STATUS TAB (ONLY NON-EMPTY LAYERS!) */}
+                {rightTab === 'status' && activeCue && (() => {
+                  const activeLayers = layers.map((l, i) => ({ l, i, cell: getCell(i, activeCueIdx) })).filter((x) => !!x.cell);
+                  return (
+                    <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
+                      <div className="flex justify-between pb-2 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
+                        <span className="font-bold">{activeCue.title} · {activeLayers.length} 活跃图层</span>
+                        <label className="flex items-center gap-1.5"><input type="checkbox" checked={playbackSync} onChange={(e) => setPlaybackSync(e.target.checked)} /> 同步 {playbackSync ? '开' : '关'}</label>
+                      </div>
+                      <div className="p-2.5 rounded border space-y-1" style={{ background: 'var(--bg-surface)', borderColor: 'var(--accent)' }}>
+                        <div className="flex justify-between text-[11px]"><span>总进度</span><span className="mono">{fmtMS(activeCue.elapsed)} / {fmtMS(activeCue.duration)}</span></div>
+                        <input type="range" min={0} max={activeCue.duration} step={0.25} value={activeCue.elapsed} onChange={(e) => {
+                          const v = Number(e.target.value);
+                          setCues((p) => p.map((c, idx) => (idx === activeCueIdx ? { ...c, elapsed: v } : c)));
+                          setLayers((p) => p.map((l) => ({ ...l, elapsed: v })));
+                        }} className="pro-slider w-full" />
+                      </div>
+                      {activeLayers.map(({ l, i, cell }) => {
+                        const m = cell ? findMedia(cell.mediaId) : null;
+                        return (
+                          <div key={l.id} className="p-2 rounded border space-y-1" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                            <div className="flex justify-between text-[11px] gap-2"><span className="truncate">{l.name} · {m?.name}</span><span className="mono">{fmtMS(l.elapsed)}</span></div>
+                            <input type="range" min={0} max={activeCue.duration} step={0.25} value={l.elapsed} onChange={(e) => {
+                              const v = Number(e.target.value);
+                              if (playbackSync) { setCues((p) => p.map((c, idx) => (idx === activeCueIdx ? { ...c, elapsed: v } : c))); setLayers((p) => p.map((x) => ({ ...x, elapsed: v }))); }
+                              else setLayers((p) => p.map((x, idx) => (idx === i ? { ...x, elapsed: v } : x)));
+                            }} className="pro-slider w-full" />
+                          </div>
+                        );
+                      })}
                     </div>
-                  ))}
-                </div>
-              )}
-            </div>
+                  );
+                })()}
+              </section>
+            )}
           </aside>
         )}
       </div>
 
-      {/* CLEAN BOTTOM BAR (NO "C++渲染引擎", NO "就绪", NO "输出待机"!) */}
-      <footer className="h-5 shrink-0 border-t px-2.5 flex items-center justify-end gap-4 text-[10px] mono" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
-        <span>EXT TC {extTcDisplay}</span>
+      {/* CLEAN BOTTOM BAR */}
+      <footer className="h-5 shrink-0 border-t px-3 flex items-center justify-end gap-4 text-[10px] mono" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
+        <span>EXT TC {extTc}</span>
         <span>60.0 fps</span>
       </footer>
 
-      {/* CUE CONTEXT MENU (Insert Before / Insert After / Delete ONLY) */}
-      {cueCtx && (
-        <div className="fixed z-50 w-44 border rounded-sm shadow-2xl py-1 text-xs" style={{ left: cueCtx.x, top: cueCtx.y, background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }}>
-          <button onClick={() => { setCues((p) => { const a = [...p]; a.splice(cueCtx.cIdx, 0, { id: `c_${Date.now()}`, title: `Cue ${p.length + 1}`, name: '新节目', section: 'Sec', tc: '01:00:00:00', ltcEnabled: false, fadeIn: 0.5, fadeOut: 0.5, endAction: 'hold', hotkey: '', midi: '未设置', duration: 60, elapsed: 0, mode: 'PLAY', color: '#3b82f6', note: '', notes: [] }); return a; }); setCueCtx(null); }} className="w-full px-3 py-1.5 text-left hover:bg-blue-600/25">在前方插入 Cue</button>
-          <button onClick={() => { setCues((p) => { const a = [...p]; a.splice(cueCtx.cIdx + 1, 0, { id: `c_${Date.now()}`, title: `Cue ${p.length + 1}`, name: '新节目', section: 'Sec', tc: '01:00:00:00', ltcEnabled: false, fadeIn: 0.5, fadeOut: 0.5, endAction: 'hold', hotkey: '', midi: '未设置', duration: 60, elapsed: 0, mode: 'PLAY', color: '#3b82f6', note: '', notes: [] }); return a; }); setCueCtx(null); }} className="w-full px-3 py-1.5 text-left hover:bg-blue-600/25">在后方插入 Cue</button>
-          <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
-          <button onClick={() => { if (!(isPlaying && cueCtx.cIdx === activeCueIdx) && cues.length > 1) setCues((p) => p.filter((_, i) => i !== cueCtx.cIdx)); setCueCtx(null); }} className="w-full px-3 py-1.5 text-left hover:bg-blue-600/25" style={{ color: 'var(--danger)' }}>删除 Cue</button>
-        </div>
-      )}
-
-      {/* MEDIA / FOLDER CONTEXT MENU */}
-      {mediaCtx && (
-        <div className="fixed z-50 w-48 border rounded-sm shadow-2xl py-1 text-xs" style={{ left: mediaCtx.x, top: mediaCtx.y, background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }}>
-          {mediaCtx.mediaId ? (
+      {/* CONTEXT MENUS */}
+      {ctxMenu && (
+        <div onClick={(e) => e.stopPropagation()} className="fixed z-50 w-48 border rounded shadow-2xl py-1 text-xs" style={{ left: ctxMenu.x, top: ctxMenu.y, background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }}>
+          {ctxMenu.kind === 'folder' && ctxMenu.id && (
             <>
-              <button onClick={() => { const m = userMedia.find((x) => x.id === mediaCtx.mediaId); if (m?.path) window.svpApi?.revealInFolder(m.path); setMediaCtx(null); }} className="w-full px-3 py-1.5 text-left hover:bg-blue-600/25">在资源管理器中显示</button>
-              <button onClick={() => { setUserMedia((p) => p.filter((x) => x.id !== mediaCtx.mediaId)); setMediaCtx(null); }} className="w-full px-3 py-1.5 text-left hover:bg-blue-600/25" style={{ color: 'var(--danger)' }}>删除媒体</button>
+              <button onClick={() => { handleImportMedia(ctxMenu.id); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">导入素材到此文件夹</button>
+              <button onClick={() => { const fl = mediaFolders.find((f) => f.id === ctxMenu.id); const n = window.prompt('重命名文件夹：', fl?.name || ''); if (n?.trim()) setMediaFolders((p) => p.map((x) => (x.id === ctxMenu.id ? { ...x, name: n.trim() } : x))); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">重命名文件夹</button>
+              <button onClick={() => { if (mediaFolders.length > 1) setMediaFolders((p) => p.filter((x) => x.id !== ctxMenu.id)); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left text-rose-400 hover:bg-rose-500/20">删除文件夹</button>
             </>
-          ) : mediaCtx.folderId ? (
+          )}
+          {ctxMenu.kind === 'media' && ctxMenu.id && (() => {
+            const m = userMedia.find((x) => x.id === ctxMenu.id);
+            if (!m) return null;
+            return (
+              <>
+                <button onClick={() => { setPreview((p) => ({ ...p, mode: 'media', mediaId: m.id, layerIdx: -1, cueIdx: -1 })); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">在预监中打开</button>
+                <button onClick={() => { window.svpApi?.revealInFolder(m.path); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">定位到磁盘路径</button>
+                <button onClick={() => { const n = window.prompt('重命名素材：', m.name); if (n?.trim()) setUserMedia((p) => p.map((x) => (x.id === m.id ? { ...x, name: n.trim() } : x))); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">重命名素材</button>
+                <button onClick={() => { handleReplaceMedia(m.id); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">替换源文件…</button>
+                <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
+                <button onClick={() => { setUserMedia((p) => p.filter((x) => x.id !== m.id)); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left text-rose-400 hover:bg-rose-500/20">删除素材</button>
+              </>
+            );
+          })()}
+          {ctxMenu.kind === 'mediaBlank' && (
             <>
-              <button onClick={() => { importFiles(mediaCtx.folderId!); setMediaCtx(null); }} className="w-full px-3 py-1.5 text-left hover:bg-blue-600/25">导入媒体到此文件夹…</button>
-              <button onClick={() => { const f = folders.find((x) => x.id === mediaCtx.folderId); const nn = prompt('重命名文件夹：', f?.name); if (nn) setFolders((p) => p.map((x) => (x.id === mediaCtx.folderId ? { ...x, name: nn } : x))); setMediaCtx(null); }} className="w-full px-3 py-1.5 text-left hover:bg-blue-600/25">重命名文件夹…</button>
-              <button onClick={() => { if (folders.length > 1) { setFolders((p) => p.filter((x) => x.id !== mediaCtx.folderId)); setUserMedia((p) => p.filter((m) => m.folderId !== mediaCtx.folderId)); } setMediaCtx(null); }} className="w-full px-3 py-1.5 text-left hover:bg-blue-600/25" style={{ color: 'var(--danger)' }}>删除文件夹</button>
+              <button onClick={() => { handleImportMedia(); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">导入媒体文件</button>
+              <button onClick={() => { const n = window.prompt('新建文件夹：', `分组 ${mediaFolders.length + 1}`); if (n?.trim()) setMediaFolders((p) => [...p, { id: `f_${Date.now()}`, name: n.trim(), open: true }]); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">新建文件夹</button>
             </>
-          ) : (
+          )}
+          {ctxMenu.kind === 'cue' && ctxMenu.cIdx !== undefined && (
             <>
-              <button onClick={() => { importFiles(); setMediaCtx(null); }} className="w-full px-3 py-1.5 text-left hover:bg-blue-600/25">导入媒体文件…</button>
-              <button onClick={() => { const n = prompt('新建文件夹：', `分组 ${folders.length + 1}`); if (n) setFolders((p) => [...p, { id: `f_${Date.now()}`, name: n, open: true }]); setMediaCtx(null); }} className="w-full px-3 py-1.5 text-left hover:bg-blue-600/25">新建文件夹…</button>
+              <button onClick={() => { insertCueAt(ctxMenu.cIdx!); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">在前方插入 Cue</button>
+              <button onClick={() => { insertCueAt(ctxMenu.cIdx! + 1); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">在后方插入 Cue</button>
+              <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
+              <button onClick={() => { deleteCueAt(ctxMenu.cIdx!); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left text-rose-400 hover:bg-rose-500/20">删除 Cue</button>
+            </>
+          )}
+          {ctxMenu.kind === 'cell' && ctxMenu.lIdx !== undefined && ctxMenu.cIdx !== undefined && (() => {
+            const cell = getCell(ctxMenu.lIdx, ctxMenu.cIdx);
+            return (
+              <>
+                {cell && <button onClick={() => {
+                  const m = findMedia(cell.mediaId);
+                  if (m) {
+                    setSelectedMediaId(m.id); setSelectedMediaIds(new Set([m.id]));
+                    setFlashMediaId(m.id); window.setTimeout(() => setFlashMediaId(null), 1400);
+                    document.getElementById(`media_card_${m.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  }
+                  setCtxMenu(null);
+                }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">在媒体库中定位</button>}
+                {cell && <button onClick={() => { copySelection(); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">复制单元格</button>}
+                {clipboardCellRef.current && <button onClick={() => { pasteSelection(); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">粘贴单元格</button>}
+                {cell && !isCellPlaying(ctxMenu.lIdx, ctxMenu.cIdx) && <button onClick={() => { const k = cellKey(ctxMenu.lIdx!, ctxMenu.cIdx!); setCells((p) => { const n = { ...p }; delete n[k]; return n; }); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left text-rose-400 hover:bg-rose-500/20">清空单元格</button>}
+              </>
+            );
+          })()}
+          {ctxMenu.kind === 'stageScreen' && ctxMenu.sIdx !== undefined && screens[ctxMenu.sIdx] && (
+            <>
+              <button onClick={() => { setScreens((p) => p.map((s, i) => (i === ctxMenu.sIdx ? { ...s, showLabel: !s.showLabel } : s))); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">切换屏幕标签</button>
+              <button onClick={() => { setScreens((p) => p.map((s, i) => (i === ctxMenu.sIdx ? { ...s, showCoords: !s.showCoords } : s))); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">切换坐标显示</button>
+              <button onClick={() => { setScreens((p) => p.map((s, i) => (i === ctxMenu.sIdx ? { ...s, showGrid: !s.showGrid } : s))); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">切换像素网格</button>
+            </>
+          )}
+          {ctxMenu.kind === 'stageLayer' && ctxMenu.lIdx !== undefined && layers[ctxMenu.lIdx] && (
+            <>
+              <button onClick={() => { setLayers((p) => p.map((l, i) => (i === ctxMenu.lIdx ? { ...l, showLabel: !l.showLabel } : l))); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">切换图层标签</button>
+              <button onClick={() => { setLayers((p) => p.map((l, i) => (i === ctxMenu.lIdx ? { ...l, showCoords: !l.showCoords } : l))); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">切换坐标显示</button>
+              <button onClick={() => { setLayers((p) => p.map((l, i) => (i === ctxMenu.lIdx ? { ...l, locked: !l.locked } : l))); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">锁定/解锁图层</button>
             </>
           )}
         </div>
       )}
 
-      {/* PREFERENCES MODAL */}
+      {/* MODALS */}
       {modal === 'prefs' && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4" onClick={() => setModal(null)}>
-          <div className="w-full max-w-xl border rounded-sm shadow-2xl overflow-hidden" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }} onClick={(e) => e.stopPropagation()}>
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4" onClick={() => setModal('none')}>
+          <div className="w-full max-w-xl border rounded shadow-2xl overflow-hidden" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }} onClick={(e) => e.stopPropagation()}>
             <div className="px-4 py-2.5 border-b flex justify-between" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
               <span className="text-xs font-semibold">偏好设置</span>
-              <button onClick={() => setModal(null)}>✕</button>
+              <button onClick={() => setModal('none')}>✕</button>
             </div>
             <div className="flex min-h-[260px]">
               <div className="w-32 border-r p-2 space-y-1" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
                 {(['general', 'audio', 'midi'] as const).map((t) => (
-                  <button key={t} onClick={() => setPrefTab(t)} className="w-full text-left px-2.5 py-1.5 rounded-sm text-xs" style={prefTab === t ? { background: 'var(--accent-soft)', color: 'var(--accent)' } : undefined}>
+                  <button key={t} onClick={() => setPrefTab(t)} className="w-full text-left px-2.5 py-1.5 rounded text-xs"
+                    style={prefTab === t ? { background: 'var(--accent-soft)', color: 'var(--accent)' } : { color: 'var(--text-secondary)' }}>
                     {t === 'general' ? '常规与外观' : t === 'audio' ? '声音与声卡' : 'MIDI 设备'}
                   </button>
                 ))}
               </div>
-              <div className="flex-1 p-4 space-y-3 text-xs">
+              <div className="flex-1 p-4 text-xs space-y-3">
                 {prefTab === 'general' && (
                   <>
-                    <div className="flex items-center justify-between"><span>语言</span><select value={lang} onChange={(e) => setLang(e.target.value)} className="pro-select w-40"><option value="zh-CN">简体中文</option><option value="zh-TW">繁體中文</option><option value="en">English</option><option value="ko">한국어</option><option value="ja">日本語</option></select></div>
-                    <div className="flex items-center justify-between"><span>主题</span><select value={theme} onChange={(e) => setTheme(e.target.value as ThemeId)} className="pro-select w-40"><option value="studio">炭黑</option><option value="obsidian">暗夜</option><option value="broadcast">钛灰</option></select></div>
-                    <div className="flex items-center justify-between"><span>自动保存 (.svp)</span><select value={autoSaveMin} onChange={(e) => setAutoSaveMin(Number(e.target.value))} className="pro-select w-40"><option value={3}>每 3 分钟</option><option value={5}>每 5 分钟</option><option value={10}>每 10 分钟</option></select></div>
+                    <div className="flex items-center justify-between"><span>界面语言</span><select value={lang} onChange={(e) => setLang(e.target.value)} className="pro-select w-40"><option value="zh-CN">简体中文</option><option value="zh-TW">繁體中文</option><option value="en">English</option><option value="ko">한국어</option><option value="ja">日本語</option></select></div>
+                    <div className="flex items-center justify-between"><span>主题模式</span><select value={theme} onChange={(e) => setTheme(e.target.value as ThemeId)} className="pro-select w-40"><option value="studio">炭黑</option><option value="obsidian">暗夜</option><option value="broadcast">钛灰</option></select></div>
+                    <div className="flex items-center justify-between"><span>自动保存 (.svp)</span><select value={autosaveMin} onChange={(e) => setAutosaveMin(Number(e.target.value))} className="pro-select w-40"><option value={3}>每 3 分钟</option><option value={5}>每 5 分钟</option><option value={10}>每 10 分钟</option></select></div>
                     <label className="flex items-center justify-between"><span>最后 10 秒预警变色</span><input type="checkbox" checked={endingAlert} onChange={(e) => setEndingAlert(e.target.checked)} /></label>
                   </>
                 )}
                 {prefTab === 'audio' && (
                   <>
-                    <label className="block"><span>输出声卡</span><select className="mt-1 w-full pro-select"><option>系统默认输出设备</option><option>ASIO 专业多通道声卡</option></select></label>
+                    <label className="block"><span>输出声卡</span><select className="mt-1 w-full pro-select"><option>系统默认音频输出</option><option>ASIO 专业多通道声卡</option></select></label>
                     <label className="block"><span>采样率</span><select className="mt-1 w-full pro-select mono"><option>48000 Hz</option><option>44100 Hz</option></select></label>
                   </>
                 )}
                 {prefTab === 'midi' && (
                   <div className="space-y-2">
                     <div className="font-semibold">外置 MIDI 输入设备</div>
-                    {midiDevices.length === 0 ? <div style={{ color: 'var(--text-muted)' }}>未检测到外置 MIDI 控制器</div> : midiDevices.map((d) => (
-                      <div key={d.id} className="p-2 border rounded-sm flex justify-between" style={{ borderColor: 'var(--border-subtle)' }}><span>{d.name}</span><span style={{ color: 'var(--ok)' }}>已连接</span></div>
-                    ))}
+                    {midiDevices.length ? midiDevices.map((d) => <div key={d} className="p-2 rounded border" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}>{d}</div>) : <div style={{ color: 'var(--text-muted)' }}>未检测到外置 MIDI 设备</div>}
                   </div>
                 )}
               </div>
@@ -1375,71 +2297,57 @@ export const AppConsole: React.FC = () => {
         </div>
       )}
 
-      {/* TIMECODE MONITOR MODAL */}
       {modal === 'tc' && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4" onClick={() => setModal(null)}>
-          <div className="w-full max-w-md border rounded-sm shadow-2xl p-4 space-y-3" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }} onClick={(e) => e.stopPropagation()}>
-            <div className="flex justify-between font-semibold text-xs"><span>时间码监视与输入</span><button onClick={() => setModal(null)}>✕</button></div>
-            <div className="p-4 border rounded-sm text-center mono text-3xl font-bold" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)', color: 'var(--ok)' }}>{extTcDisplay}</div>
-            <div className="grid grid-cols-2 gap-2">
-              <select className="pro-select"><option>LTC 音频输入</option><option>MTC MIDI 输入</option></select>
-              <select className="pro-select mono"><option>25 fps</option><option>24 fps</option><option>29.97 fps</option><option>30 fps</option></select>
-            </div>
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4" onClick={() => setModal('none')}>
+          <div className="w-full max-w-md border rounded shadow-2xl p-4 space-y-3" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }} onClick={(e) => e.stopPropagation()}>
+            <div className="flex justify-between text-xs font-semibold"><span>时间码监视与输入</span><button onClick={() => setModal('none')}>✕</button></div>
+            <div className="p-4 border rounded text-center mono text-3xl font-bold" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)', color: 'var(--ok)' }}>{extTc}</div>
           </div>
         </div>
       )}
 
-      {/* INTERNAL LTC GENERATOR MODAL (REAL WEB AUDIO LTC!) */}
       {modal === 'ltc' && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4" onClick={() => setModal(null)}>
-          <div className="w-full max-w-md border rounded-sm shadow-2xl p-4 space-y-3" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }} onClick={(e) => e.stopPropagation()}>
-            <div className="flex justify-between font-semibold text-xs"><span>内部 LTC 时码发生器</span><button onClick={() => setModal(null)}>✕</button></div>
-            <div className="p-4 border rounded-sm text-center space-y-2" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}>
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4" onClick={() => setModal('none')}>
+          <div className="w-full max-w-md border rounded shadow-2xl p-4 space-y-3" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }} onClick={(e) => e.stopPropagation()}>
+            <div className="flex justify-between text-xs font-semibold"><span>内部 LTC 时码发生器</span><button onClick={() => setModal('none')}>✕</button></div>
+            <div className="p-4 border rounded text-center space-y-2" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}>
               <div className="mono text-3xl font-bold" style={{ color: 'var(--accent)' }}>{ltcDisplay}</div>
-              <div className="flex justify-center gap-2">
-                <button
-                  onClick={() => {
-                    if (ltcRunning) { ltcRef.current.stop(); setLtcRunning(false); }
-                    else { ltcRef.current.start(ltcFps, 3600, -6); setLtcRunning(true); }
-                  }}
-                  className="px-4 py-1.5 rounded-sm text-white text-xs font-semibold"
-                  style={{ background: ltcRunning ? 'var(--danger)' : 'var(--accent)' }}
-                >
-                  {ltcRunning ? '■ 停止外发 LTC' : '▶ 开始外发 LTC'}
-                </button>
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <select value={ltcFps} onChange={(e) => setLtcFps(Number(e.target.value))} className="pro-select mono"><option value={24}>24 fps</option><option value={25}>25 fps</option><option value={30}>30 fps</option></select>
-              <select className="pro-select"><option>独立音频通道输出</option></select>
+              <button onClick={() => {
+                if (!ltcGenRef.current) ltcGenRef.current = new LtcAudioGenerator();
+                if (ltcRunning) { ltcGenRef.current.stop(); setLtcRunning(false); }
+                else { ltcGenRef.current.start(25, 3600); setLtcRunning(true); }
+              }} className="px-4 py-1.5 rounded text-white text-xs font-semibold" style={{ background: 'var(--accent-solid)' }}>
+                {ltcRunning ? '■ 停止外发 LTC' : '▶ 开始外发 LTC'}
+              </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* BACKUP SYNC MODAL */}
       {modal === 'backup' && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4" onClick={() => setModal(null)}>
-          <div className="w-full max-w-md border rounded-sm shadow-2xl p-4 space-y-3 text-xs" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }} onClick={(e) => e.stopPropagation()}>
-            <div className="flex justify-between font-semibold"><span>主备联机配置</span><button onClick={() => setModal(null)}>✕</button></div>
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4" onClick={() => setModal('none')}>
+          <div className="w-full max-w-md border rounded shadow-2xl p-4 space-y-3 text-xs" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }} onClick={(e) => e.stopPropagation()}>
+            <div className="flex justify-between font-semibold"><span>主备联机配置</span><button onClick={() => setModal('none')}>✕</button></div>
             <div className="grid grid-cols-3 gap-1.5">
               {(['master', 'backup', 'off'] as const).map((r) => (
-                <button key={r} onClick={() => { setBackupRole(r); window.svpApi?.configureBackup({ role: r, targetIp: backupIp, port: backupPort }); }} className="py-1.5 rounded-sm border" style={backupRole === r ? { background: 'var(--accent)', color: '#fff', borderColor: 'var(--accent)' } : { borderColor: 'var(--border-subtle)' }}>
+                <button key={r} onClick={() => { setBackupRole(r); window.svpApi?.configureBackup({ role: r, targetIp: backupIp, port: backupPort }); }} className="py-1.5 rounded border"
+                  style={backupRole === r ? { background: 'var(--accent-solid)', color: '#fff', borderColor: 'var(--accent-solid)' } : { borderColor: 'var(--border-subtle)' }}>
                   {r === 'master' ? '主机' : r === 'backup' ? '备机' : '关闭'}
                 </button>
               ))}
             </div>
             <div className="grid grid-cols-2 gap-2">
-              <input value={backupIp} onChange={(e) => setBackupIp(e.target.value)} className="pro-select mono" placeholder="对端 IP" />
-              <input type="number" value={backupPort} onChange={(e) => setBackupPort(Number(e.target.value))} className="pro-select mono" />
+              <input value={backupIp} onChange={(e) => setBackupIp(e.target.value)} className="pro-input mono" />
+              <input type="number" value={backupPort} onChange={(e) => setBackupPort(Number(e.target.value))} className="pro-num" />
             </div>
           </div>
         </div>
       )}
 
+      {/* TOAST */}
       {toast && (
-        <div className="fixed bottom-7 left-1/2 -translate-x-1/2 z-50 px-3.5 py-1.5 rounded-sm border text-[11px] shadow-xl" style={{ background: 'var(--bg-panel)', borderColor: 'var(--accent)' }}>
-          {toast}
+        <div className="fixed bottom-7 left-1/2 -translate-x-1/2 z-50 pointer-events-none">
+          <div className="px-3.5 py-1.5 rounded border text-[11px] shadow-xl" style={{ background: 'var(--bg-panel)', borderColor: 'var(--accent)' }}>{toast}</div>
         </div>
       )}
     </div>

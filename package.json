@@ -1,7 +1,7 @@
 {
   "name": "stage-visual-player",
   "productName": "Stage Visual Player",
-  "version": "3.0.0-beta.1",
+  "version": "3.0.0",
   "description": "Stage Visual Player (SVP 3.0) — High-Performance Multi-Layer Stage Media Server & Playback Console",
   "author": "Chen Xing",
   "main": "dist-electron/main.js",

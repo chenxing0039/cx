@@ -1,4 +1,4 @@
-name: Build SVP 3.0 Beta Installers (Windows, macOS Universal & macOS 10.13.6)
+name: Build SVP 3.0 Release Installers (Windows NSIS & macOS Universal DMG)
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
 
 jobs:
   build-windows:
-    name: Windows x64 (.exe)
+    name: Windows x64 Installer (NSIS Setup .exe)
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -18,12 +18,12 @@ jobs:
       - run: npm run dist:win
       - uses: actions/upload-artifact@v4
         with:
-          name: SVP-3.0-Beta-Windows-x64
+          name: SVP-3.0-Windows-x64-Setup
           path: |
             release/*.exe
 
   build-macos-universal:
-    name: macOS Universal (Intel + Apple Silicon, macOS 11+)
+    name: macOS Universal Installer (Intel + Apple Silicon .dmg)
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -46,13 +46,12 @@ jobs:
       - run: npx electron-builder --mac --universal --publish never
       - uses: actions/upload-artifact@v4
         with:
-          name: SVP-3.0-Beta-macOS-Universal
+          name: SVP-3.0-macOS-Universal-DMG
           path: |
             release/*.dmg
-            release/*.zip
 
   build-macos-legacy-10-13:
-    name: macOS Legacy Intel (10.13.6+ High Sierra Compatible)
+    name: macOS Legacy Intel Installer (10.13.6+ High Sierra .dmg)
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -70,10 +69,9 @@ jobs:
           npx node-gyp rebuild --arch=x64
       - run: npm run build:renderer && npm run build:electron
       - name: Package macOS 10.13.6+ Intel DMG
-        run: npx electron-builder --mac --x64 --publish never -c.mac.artifactName="Stage-Visual-Player-3.0.0-beta.1-macOS-10.13-Intel.\${ext}"
+        run: npx electron-builder --mac --x64 --publish never -c.mac.artifactName="Stage-Visual-Player-3.0.0-macOS-10.13-Intel.\${ext}"
       - uses: actions/upload-artifact@v4
         with:
-          name: SVP-3.0-Beta-macOS-10.13.6-Intel
+          name: SVP-3.0-macOS-10.13.6-Intel-DMG
           path: |
             release/*.dmg
-            release/*.zip

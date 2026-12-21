@@ -56,14 +56,17 @@ function getRendererUrl(hash = ''): string {
 }
 
 function createMainWindow() {
+  const isMac = process.platform === 'darwin';
   mainWindow = new BrowserWindow({
     width: 1480,
     height: 920,
     minWidth: 1120,
     minHeight: 700,
-    backgroundColor: '#141518',
+    backgroundColor: '#0a0a0c',
     title: 'Stage Visual Player',
     icon: path.join(__dirname, '..', 'assets', 'icon.png'),
+    frame: isMac,
+    titleBarStyle: isMac ? 'hiddenInset' : 'hidden',
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -187,7 +190,7 @@ ipcMain.handle('svp:get-env', () => {
   const engineInfo = nativeEngine
     ? nativeEngine.getEngineInfo()
     : {
-        version: '3.0.0-beta.1',
+        version: '3.0.0',
         backend: process.platform === 'darwin' ? 'Metal / VideoToolbox' : 'Direct3D 11 / NVDEC',
         hapSupported: true,
         dxv3Supported: true,
@@ -329,3 +332,30 @@ ipcMain.handle('svp:capture-screen-output', async (_e, screenId: string) => {
 
 ipcMain.handle('svp:backup-configure', (_e, cfg) => configureBackupSync(cfg));
 ipcMain.on('svp:backup-send', (_e, packet) => sendBackupPacket(packet));
+
+ipcMain.handle('svp:replace-media-file', async () => {
+  if (!mainWindow) return null;
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: '替换源文件',
+    properties: ['openFile'],
+    filters: [
+      { name: '所有支持媒体', extensions: ['mp4', 'mov', 'mkv', 'webm', 'avi', 'png', 'jpg', 'jpeg', 'webp', 'wav', 'mp3', 'flac', 'aac'] }
+    ]
+  });
+  if (res.canceled || !res.filePaths[0]) return null;
+  return probeLocalFile(res.filePaths[0]);
+});
+
+ipcMain.handle('svp:win-minimize', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.minimize();
+});
+
+ipcMain.handle('svp:win-maximize', () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMaximized()) mainWindow.unmaximize();
+  else mainWindow.maximize();
+});
+
+ipcMain.handle('svp:win-close', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
+});

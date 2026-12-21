@@ -1,10 +1,75 @@
 import { CellConfig, LayerConfig, MediaItem, ScreenConfig, ScaleMode } from '../types/svp';
 
-// Persistent DOM media pool so 60fps rendering never recreates decoders
 const videoPool = new Map<string, HTMLVideoElement>();
+const audioPool = new Map<string, HTMLAudioElement>();
 const imagePool = new Map<string, HTMLImageElement>();
 
-export function getMediaElement(media: MediaItem, playing: boolean, muted: boolean, volume: number, speed: number): HTMLVideoElement | HTMLImageElement | null {
+// Web Audio API real-time stereo L/R RMS dBFS analyzer
+let audioCtx: AudioContext | null = null;
+let splitterNode: ChannelSplitterNode | null = null;
+let analyserL: AnalyserNode | null = null;
+let analyserR: AnalyserNode | null = null;
+const connectedMediaEls = new WeakSet<HTMLMediaElement>();
+const bufL = new Float32Array(256);
+const bufR = new Float32Array(256);
+
+function ensureAudioGraph() {
+  if (audioCtx) return;
+  const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  if (!Ctor) return;
+  audioCtx = new Ctor();
+  splitterNode = audioCtx.createChannelSplitter(2);
+  analyserL = audioCtx.createAnalyser();
+  analyserR = audioCtx.createAnalyser();
+  analyserL.fftSize = 256;
+  analyserR.fftSize = 256;
+  splitterNode.connect(analyserL, 0);
+  splitterNode.connect(analyserR, 1);
+}
+
+function attachMediaToAnalyser(el: HTMLMediaElement) {
+  if (connectedMediaEls.has(el)) return;
+  try {
+    ensureAudioGraph();
+    if (!audioCtx || !splitterNode) return;
+    const src = audioCtx.createMediaElementSource(el);
+    src.connect(splitterNode);
+    src.connect(audioCtx.destination);
+    connectedMediaEls.add(el);
+  } catch {
+    // Ignore if media element cannot be attached
+  }
+}
+
+export function getRealStereoDb(): { dbL: number; dbR: number; hasSignal: boolean } {
+  if (!analyserL || !analyserR || !audioCtx || audioCtx.state !== 'running') {
+    return { dbL: -Infinity, dbR: -Infinity, hasSignal: false };
+  }
+  analyserL.getFloatTimeDomainData(bufL);
+  analyserR.getFloatTimeDomainData(bufR);
+  let sumL = 0, sumR = 0;
+  for (let i = 0; i < bufL.length; i++) {
+    sumL += bufL[i] * bufL[i];
+    sumR += bufR[i] * bufR[i];
+  }
+  const rmsL = Math.sqrt(sumL / bufL.length);
+  const rmsR = Math.sqrt(sumR / bufR.length);
+  if (rmsL < 0.0002 && rmsR < 0.0002) return { dbL: -Infinity, dbR: -Infinity, hasSignal: false };
+  return {
+    dbL: Math.max(-60, 20 * Math.log10(Math.max(0.0001, rmsL))),
+    dbR: Math.max(-60, 20 * Math.log10(Math.max(0.0001, rmsR))),
+    hasSignal: true
+  };
+}
+
+export function getMediaElement(
+  media: MediaItem,
+  playing: boolean,
+  muted: boolean,
+  volume: number,
+  speed: number,
+  silentPreview = false
+): HTMLVideoElement | HTMLImageElement | null {
   if (!media.mediaUrl) return null;
   if (media.type === 'image') {
     let img = imagePool.get(media.mediaUrl);
@@ -16,23 +81,54 @@ export function getMediaElement(media: MediaItem, playing: boolean, muted: boole
     return img.complete && img.naturalWidth > 0 ? img : null;
   }
   if (media.type === 'video') {
-    let vid = videoPool.get(media.mediaUrl);
+    const key = silentPreview ? `pvw::${media.mediaUrl}` : media.mediaUrl;
+    let vid = videoPool.get(key);
     if (!vid) {
       vid = document.createElement('video');
       vid.src = media.mediaUrl;
       vid.loop = true;
       vid.playsInline = true;
       vid.preload = 'auto';
-      videoPool.set(media.mediaUrl, vid);
+      vid.crossOrigin = 'anonymous';
+      if (!silentPreview) attachMediaToAnalyser(vid);
+      videoPool.set(key, vid);
     }
-    vid.muted = muted;
-    vid.volume = Math.max(0, Math.min(1, volume));
+    vid.muted = silentPreview ? true : muted;
+    vid.volume = silentPreview ? 0 : Math.max(0, Math.min(1, volume));
     vid.playbackRate = speed || 1;
-    if (playing && vid.paused) vid.play().catch(() => {});
+    if (playing && vid.paused) {
+      if (!silentPreview && audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+      vid.play().catch(() => {});
+    }
     if (!playing && !vid.paused) vid.pause();
     return vid.readyState >= 2 ? vid : null;
   }
+  if (media.type === 'audio' && !silentPreview) {
+    let aud = audioPool.get(media.mediaUrl);
+    if (!aud) {
+      aud = document.createElement('audio');
+      aud.src = media.mediaUrl;
+      aud.loop = true;
+      aud.preload = 'auto';
+      aud.crossOrigin = 'anonymous';
+      attachMediaToAnalyser(aud);
+      audioPool.set(media.mediaUrl, aud);
+    }
+    aud.muted = muted;
+    aud.volume = Math.max(0, Math.min(1, volume));
+    aud.playbackRate = speed || 1;
+    if (playing && aud.paused) {
+      if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+      aud.play().catch(() => {});
+    }
+    if (!playing && !aud.paused) aud.pause();
+  }
   return null;
+}
+
+export function pauseAllMediaPools() {
+  videoPool.forEach((v) => { if (!v.paused) v.pause(); });
+  audioPool.forEach((a) => { if (!a.paused) a.pause(); });
 }
 
 export function drawScaledSource(
@@ -57,44 +153,157 @@ export function drawScaledSource(
     else rw = dh * srcRatio;
     ctx.drawImage(source, 0, 0, sw, sh, dx + (dw - rw) / 2, dy + (dh - rh) / 2, rw, rh);
   } else {
-    // fill (等比裁切)
     let sx = 0, sy = 0, cw = sw, ch = sh;
-    if (srcRatio > dstRatio) {
-      cw = sh * dstRatio;
-      sx = (sw - cw) / 2;
-    } else {
-      ch = sw / dstRatio;
-      sy = (sh - ch) / 2;
-    }
+    if (srcRatio > dstRatio) { cw = sh * dstRatio; sx = (sw - cw) / 2; }
+    else { ch = sw / dstRatio; sy = (sh - ch) / 2; }
     ctx.drawImage(source, sx, sy, cw, ch, dx, dy, dw, dh);
   }
 }
 
-export function drawTestPattern(ctx: CanvasRenderingContext2D, pattern: string, w: number, h: number, label: string) {
-  if (pattern === 'bars') {
-    const cols = ['#ffffff', '#ffff00', '#00ffff', '#00ff00', '#ff00ff', '#ff0000', '#0000ff'];
-    const bw = w / cols.length;
-    cols.forEach((c, i) => { ctx.fillStyle = c; ctx.fillRect(i * bw, 0, bw + 1, h); });
-  } else if (pattern === 'gray') {
-    const g = ctx.createLinearGradient(0, 0, w, 0);
-    g.addColorStop(0, '#000'); g.addColorStop(1, '#fff');
-    ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+function hexToRgb(hex: string) {
+  const m = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex || '#ffffff');
+  return m ? { r: parseInt(m[1], 16), g: parseInt(m[2], 16), b: parseInt(m[3], 16) } : { r: 255, g: 255, b: 255 };
+}
+
+export function drawTestPattern(
+  ctx: CanvasRenderingContext2D,
+  media: MediaItem,
+  w: number,
+  h: number,
+  phaseSec: number
+) {
+  const pattern = media.pattern;
+  const p = media.params || {};
+
+  if (pattern === 'solid') {
+    ctx.fillStyle = p.color || '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+  } else if (pattern === 'grayscale') {
+    const grad = ctx.createLinearGradient(0, 0, w, 0);
+    grad.addColorStop(0, '#000000'); grad.addColorStop(1, '#ffffff');
+    ctx.fillStyle = grad; ctx.fillRect(0, 0, w, h * 0.55);
+    const steps = Math.max(4, Math.min(32, p.steps || 16));
+    const sw = w / steps;
+    for (let i = 0; i < steps; i++) {
+      const v = Math.round((i / (steps - 1)) * 255);
+      ctx.fillStyle = `rgb(${v},${v},${v})`;
+      ctx.fillRect(i * sw, h * 0.55, sw + 0.5, h * 0.45);
+    }
+  } else if (pattern === 'bars') {
+    const colors = ['#c0c0c0', '#c0c000', '#00c0c0', '#00c000', '#c000c0', '#c00000', '#0000c0'];
+    const bw = w / colors.length;
+    colors.forEach((c, i) => { ctx.fillStyle = c; ctx.fillRect(i * bw, 0, bw + 0.5, h * 0.72); });
+    const sub = ['#0000c0', '#131313', '#c000c0', '#131313', '#00c0c0', '#131313', '#c0c0c0'];
+    sub.forEach((c, i) => { ctx.fillStyle = c; ctx.fillRect(i * bw, h * 0.72, bw + 0.5, h * 0.1); });
+    ctx.fillStyle = '#090909'; ctx.fillRect(0, h * 0.82, w, h * 0.18);
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(w * 0.2, h * 0.82, w * 0.18, h * 0.18);
   } else if (pattern === 'grid') {
-    ctx.fillStyle = '#0a0d12'; ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = 'rgba(56,189,248,0.35)'; ctx.lineWidth = 1;
-    const step = Math.max(20, w / 16);
-    for (let x = 0; x <= w; x += step) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); }
-    for (let y = 0; y <= h; y += step) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
-    ctx.strokeStyle = '#ef4444'; ctx.beginPath(); ctx.moveTo(w / 2, 0); ctx.lineTo(w / 2, h); ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2); ctx.stroke();
-    ctx.strokeStyle = '#22c55e'; ctx.beginPath(); ctx.arc(w / 2, h / 2, Math.min(w, h) * 0.35, 0, Math.PI * 2); ctx.stroke();
-    ctx.strokeStyle = '#eab308'; ctx.strokeRect(w * 0.05, h * 0.05, w * 0.9, h * 0.9);
+    ctx.fillStyle = '#0b0d11'; ctx.fillRect(0, 0, w, h);
+    const stepPx = Math.max(8, ((p.gridStep || 128) / 1920) * w);
+    const lw = p.lineWidth || 2;
+    ctx.strokeStyle = 'rgba(255,255,255,0.14)'; ctx.lineWidth = Math.max(0.5, lw * 0.45);
+    for (let gx = 0; gx <= w; gx += stepPx) { ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, h); ctx.stroke(); }
+    for (let gy = 0; gy <= h; gy += stepPx) { ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(w, gy); ctx.stroke(); }
+    ctx.strokeStyle = p.lineColor || '#38bdf8'; ctx.lineWidth = Math.max(1, lw * 0.7);
+    ctx.beginPath(); ctx.moveTo(w / 2, 0); ctx.lineTo(w / 2, h); ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(w / 2, h / 2, Math.min(w, h) * 0.28, 0, Math.PI * 2); ctx.stroke();
+    const sf = Math.max(0.4, Math.min(0.98, (p.safePct || 86) / 100));
+    const sw = w * sf, sh = h * sf;
+    ctx.strokeStyle = '#f59e0b'; ctx.lineWidth = Math.max(1, lw * 0.7);
+    ctx.strokeRect((w - sw) / 2, (h - sh) / 2, sw, sh);
+    ctx.strokeStyle = '#ef4444'; ctx.strokeRect(1, 1, w - 2, h - 2);
   } else if (pattern === 'screenid') {
-    ctx.fillStyle = '#0c1118'; ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2; ctx.strokeRect(4, 4, w - 8, h - 8);
-    ctx.fillStyle = '#ffffff'; ctx.font = `bold ${Math.max(14, Math.floor(h * 0.14))}px monospace`;
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(label || 'SCREEN 01', w / 2, h / 2);
-    ctx.textAlign = 'start'; ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = '#111827'; ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2; ctx.strokeRect(3, 3, w - 6, h - 6);
+    const fs = Math.max(10, Math.min(w, h) * 0.24 * ((p.fontScale || 100) / 100));
+    ctx.fillStyle = '#ffffff'; ctx.font = `bold ${fs}px monospace`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(`${p.prefix || 'SCREEN'} ${String(p.screenNum ?? 1).padStart(2, '0')}`, w / 2, h / 2);
+    ctx.fillStyle = '#34d399'; ctx.font = `bold ${Math.max(9, fs * 0.42)}px sans-serif`;
+    ctx.fillText('▲ TOP', w / 2, Math.max(14, h * 0.14));
+    ctx.fillText('▼ BOTTOM', w / 2, Math.min(h - 10, h * 0.86));
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  } else if (pattern === 'strobe') {
+    const cycle = (phaseSec * Math.max(0.5, p.freq || 4)) % 1;
+    const on = cycle < ((p.duty || 50) / 100);
+    ctx.fillStyle = on ? (p.color || '#ffffff') : (p.bgColor || '#000000');
+    ctx.fillRect(0, 0, w, h);
+  } else if (pattern === 'radar') {
+    const rgb = hexToRgb(p.color || '#22d3ee');
+    const speed = Math.max(0.05, p.speed || 0.45);
+    const trailFrac = Math.max(0.12, Math.min(0.92, (p.trail || 58) / 100));
+    ctx.fillStyle = '#07090d'; ctx.fillRect(0, 0, w, h);
+
+    const drawSweepH = (hx: number, trailW: number) => {
+      const g = ctx.createLinearGradient(hx - trailW, 0, hx, 0);
+      g.addColorStop(0, `rgba(${rgb.r},${rgb.g},${rgb.b},0)`);
+      g.addColorStop(0.55, `rgba(${rgb.r},${rgb.g},${rgb.b},0.16)`);
+      g.addColorStop(0.88, `rgba(${rgb.r},${rgb.g},${rgb.b},0.55)`);
+      g.addColorStop(1, `rgba(${rgb.r},${rgb.g},${rgb.b},0.94)`);
+      ctx.fillStyle = g; ctx.fillRect(hx - trailW, 0, trailW, h);
+      ctx.fillStyle = 'rgba(255,255,255,0.88)'; ctx.fillRect(hx - 1.2, 0, 1.8, h);
+    };
+    const drawSweepV = (hy: number, trailH: number) => {
+      const g = ctx.createLinearGradient(0, hy - trailH, 0, hy);
+      g.addColorStop(0, `rgba(${rgb.r},${rgb.g},${rgb.b},0)`);
+      g.addColorStop(0.55, `rgba(${rgb.r},${rgb.g},${rgb.b},0.16)`);
+      g.addColorStop(0.88, `rgba(${rgb.r},${rgb.g},${rgb.b},0.55)`);
+      g.addColorStop(1, `rgba(${rgb.r},${rgb.g},${rgb.b},0.94)`);
+      ctx.fillStyle = g; ctx.fillRect(0, hy - trailH, w, trailH);
+      ctx.fillStyle = 'rgba(255,255,255,0.88)'; ctx.fillRect(0, hy - 1.2, w, 1.8);
+    };
+
+    if (p.direction === 'horizontal') {
+      const headX = ((phaseSec * speed) % 1) * w, trailW = w * trailFrac;
+      drawSweepH(headX, trailW); if (headX - trailW < 0) drawSweepH(headX + w, trailW);
+    } else if (p.direction === 'vertical') {
+      const headY = ((phaseSec * speed) % 1) * h, trailH = h * trailFrac;
+      drawSweepV(headY, trailH); if (headY - trailH < 0) drawSweepV(headY + h, trailH);
+    } else if (p.direction === 'both') {
+      ctx.save(); ctx.globalCompositeOperation = 'lighter';
+      const headX = ((phaseSec * speed) % 1) * w, trailW = w * trailFrac;
+      drawSweepH(headX, trailW); if (headX - trailW < 0) drawSweepH(headX + w, trailW);
+      const headY = ((phaseSec * speed) % 1) * h, trailH = h * trailFrac;
+      drawSweepV(headY, trailH); if (headY - trailH < 0) drawSweepV(headY + h, trailH);
+      ctx.restore();
+    } else {
+      const cx = w / 2, cy = h / 2;
+      const angle = (phaseSec * speed * Math.PI * 2) % (Math.PI * 2);
+      if (typeof ctx.createConicGradient === 'function') {
+        const cg = ctx.createConicGradient(angle, cx, cy);
+        const tailStart = Math.max(0.05, 1 - trailFrac);
+        cg.addColorStop(0, `rgba(${rgb.r},${rgb.g},${rgb.b},0)`);
+        cg.addColorStop(tailStart, `rgba(${rgb.r},${rgb.g},${rgb.b},0)`);
+        cg.addColorStop(tailStart + trailFrac * 0.55, `rgba(${rgb.r},${rgb.g},${rgb.b},0.18)`);
+        cg.addColorStop(tailStart + trailFrac * 0.88, `rgba(${rgb.r},${rgb.g},${rgb.b},0.58)`);
+        cg.addColorStop(0.996, `rgba(${rgb.r},${rgb.g},${rgb.b},0.94)`);
+        cg.addColorStop(1, 'rgba(255,255,255,0.92)');
+        ctx.fillStyle = cg; ctx.fillRect(0, 0, w, h);
+      }
+    }
+  } else if (pattern === 'breathe') {
+    const cols: string[] = (p.colors && p.colors.length >= 3) ? p.colors : ['#0ea5e9', '#6366f1', '#ec4899'];
+    const n = cols.length;
+    const speed = Math.max(0.05, p.speed || 0.35);
+    const pos = (phaseSec * speed) % n;
+    const idxA = Math.floor(pos) % n, idxB = (idxA + 1) % n, idxC = (idxA + 2) % n;
+    const smoothT = 0.5 - 0.5 * Math.cos(Math.PI * (pos - Math.floor(pos)));
+    const cA = hexToRgb(cols[idxA]), cB = hexToRgb(cols[idxB]), cC = hexToRgb(cols[idxC]);
+    const breath = 1 - ((p.depth || 22) / 100) * (0.5 - 0.5 * Math.cos(phaseSec * speed * Math.PI * 2));
+    const mix = (u: { r: number; g: number; b: number }, v: { r: number; g: number; b: number }, t: number, b: number) =>
+      `rgb(${Math.round((u.r + (v.r - u.r) * t) * b)},${Math.round((u.g + (v.g - u.g) * t) * b)},${Math.round((u.b + (v.b - u.b) * t) * b)})`;
+    const rg = ctx.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.05, w * 0.5, h * 0.5, Math.hypot(w, h) * 0.65);
+    rg.addColorStop(0, mix(cA, cB, smoothT, Math.min(1.12, breath * 1.08)));
+    rg.addColorStop(1, mix(cB, cC, smoothT * 0.45, breath * 0.72));
+    ctx.fillStyle = rg; ctx.fillRect(0, 0, w, h);
+  } else if (pattern === 'audio') {
+    ctx.fillStyle = '#14110b'; ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = '#f59e0b'; ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (let px = 0; px <= w; px += 4) {
+      const py = h / 2 + Math.sin(px * 0.12 + phaseSec * 8) * (h * 0.28);
+      if (px === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
   }
 }
 
@@ -113,14 +322,24 @@ export function renderLayerContent(
   media: MediaItem | null,
   w: number,
   h: number,
-  opts: { playing: boolean; hold: boolean; blackout: boolean; masterBrightness: number; masterVolume: number; ts: number }
+  opts: {
+    playing: boolean;
+    hold: boolean;
+    blackout: boolean;
+    masterBrightness: number;
+    masterVolume: number;
+    phaseSec: number;
+    alphaMul?: number;
+    silentPreview?: boolean;
+  }
 ) {
   const bf = opts.blackout ? 0 : opts.masterBrightness / 100;
-  if (!cell || !media || bf <= 0) return;
+  const alphaMul = opts.alphaMul ?? 1;
+  if (!cell || !media || bf <= 0 || alphaMul <= 0.001) return;
 
   ctx.save();
   ctx.globalCompositeOperation = cell.blendMode !== 'source-over' ? cell.blendMode : layer.blendMode;
-  ctx.globalAlpha = Math.max(0, Math.min(1, bf * (layer.opacity / 100)));
+  ctx.globalAlpha = Math.max(0, Math.min(1, bf * (layer.opacity / 100) * alphaMul));
 
   const cT = (cell.crop.top / 100) * h;
   const cB = (cell.crop.bottom / 100) * h;
@@ -130,34 +349,36 @@ export function renderLayerContent(
   ctx.rect(cL, cT, Math.max(2, w - cL - cR), Math.max(2, h - cT - cB));
   ctx.clip();
 
-  ctx.filter = `brightness(${cell.color.brightness}%) contrast(${cell.color.contrast}%) saturate(${cell.color.saturation}%) hue-rotate(${cell.color.hue}deg)`;
+  const gammaBright = Math.round(cell.color.brightness * ((cell.color.gamma || 2.2) / 2.2));
+  ctx.filter = `brightness(${gammaBright}%) contrast(${cell.color.contrast}%) saturate(${cell.color.saturation}%) hue-rotate(${cell.color.hue}deg)`;
 
   const domMedia = getMediaElement(
     media,
     opts.playing && !opts.hold,
     layer.muted || cell.muted,
     (opts.masterVolume / 100) * (layer.volume / 100) * (cell.volume / 100),
-    cell.speed
+    cell.speed,
+    opts.silentPreview
   );
 
   if (domMedia) {
     const mode = cell.scaleMode !== 'fit' ? cell.scaleMode : layer.scaleMode;
     drawScaledSource(ctx, domMedia, 0, 0, w, h, mode);
   } else if (media.pattern) {
-    drawTestPattern(ctx, media.pattern, w, h, layer.name);
+    drawTestPattern(ctx, media, w, h, opts.phaseSec);
   } else {
     const grad = ctx.createLinearGradient(0, 0, w, h);
-    grad.addColorStop(0, media.colorA || '#2563eb');
-    grad.addColorStop(1, media.colorB || '#0f172a');
+    grad.addColorStop(0, media.colorA || '#0284c7');
+    grad.addColorStop(1, media.colorB || '#0b1829');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
-    const t = opts.hold ? 0 : opts.ts * 0.0012;
-    ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+    const t = opts.phaseSec * 1.4;
+    ctx.strokeStyle = 'rgba(255,255,255,0.24)';
     ctx.lineWidth = 1.2;
     for (let i = 0; i < 3; i++) {
       ctx.beginPath();
       for (let px = 0; px <= w; px += 16) {
-        const py = h * (0.28 + i * 0.22) + Math.sin(px * 0.03 + t * 2 + i) * 8;
+        const py = h * (0.26 + i * 0.23) + Math.sin(px * 0.032 + t + i * 1.4) * Math.min(12, h * 0.14);
         if (px === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
       }
       ctx.stroke();
@@ -166,10 +387,7 @@ export function renderLayerContent(
   ctx.filter = 'none';
 
   const kt = kelvinTint(cell.color.temp);
-  if (kt) {
-    ctx.fillStyle = kt;
-    ctx.fillRect(0, 0, w, h);
-  }
+  if (kt) { ctx.fillStyle = kt; ctx.fillRect(0, 0, w, h); }
 
   const fMax = Math.max(
     cell.feather.top, cell.feather.bottom, cell.feather.left, cell.feather.right,
@@ -200,15 +418,18 @@ export function renderScreenToCanvas(
   ctx.fillStyle = '#000000';
   ctx.fillRect(0, 0, outW, outH);
 
-  // Regardless of stage preview screen size, scale the screen's stage region to FILL the physical LED output display!
+  // Regardless of stage preview screen size, scale the screen's stage region to FILL the physical LED output!
   const scaleX = outW / Math.max(1, screen.w);
   const scaleY = outH / Math.max(1, screen.h);
 
   ctx.save();
-  ctx.filter = `brightness(${screen.color.brightness}%) contrast(${screen.color.contrast}%) saturate(${screen.color.saturation}%) hue-rotate(${screen.color.hue}deg)`;
+  const sGamma = Math.round(screen.color.brightness * ((screen.color.gamma || 2.2) / 2.2));
+  ctx.filter = `brightness(${sGamma}%) contrast(${screen.color.contrast}%) saturate(${screen.color.saturation}%) hue-rotate(${screen.color.hue}deg)`;
 
-  layers.forEach((layer) => {
-    if (layer.kind === 'audio' || !layer.visible) return;
+  // Top-to-bottom Z-order: draw highest index first so Layer 1 (index 0) ALWAYS renders on top!
+  for (let i = layers.length - 1; i >= 0; i--) {
+    const layer = layers[i];
+    if (layer.kind === 'audio' || !layer.visible) continue;
     const cell = cells[`${layer.id}_${activeCueId}`];
     const media = cell ? allMedia.find((m) => m.id === cell.mediaId) || null : null;
     const lx = (layer.x - screen.x) * scaleX;
@@ -220,15 +441,15 @@ export function renderScreenToCanvas(
     ctx.translate(lx + lw / 2, ly + lh / 2);
     ctx.rotate((layer.rotation * Math.PI) / 180);
     ctx.translate(-lw / 2, -lh / 2);
-    renderLayerContent(ctx, layer, cell, media, lw, lh, opts);
+    renderLayerContent(ctx, layer, cell, media, lw, lh, {
+      ...opts,
+      phaseSec: layer.elapsed
+    });
     ctx.restore();
-  });
+  }
 
   ctx.filter = 'none';
   const sk = kelvinTint(screen.color.temp);
-  if (sk) {
-    ctx.fillStyle = sk;
-    ctx.fillRect(0, 0, outW, outH);
-  }
+  if (sk) { ctx.fillStyle = sk; ctx.fillRect(0, 0, outW, outH); }
   ctx.restore();
 }

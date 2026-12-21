@@ -22,14 +22,14 @@ win:
     - target: nsis
       arch:
         - x64
-    - target: portable
-      arch:
-        - x64
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
+  installerIcon: assets/icon.ico
+  uninstallerIcon: assets/icon.ico
+  installerHeaderIcon: assets/icon.ico
 mac:
   icon: assets/icon.png
   category: public.app-category.video
@@ -39,6 +39,5 @@ mac:
     LSMinimumSystemVersion: "10.13.6"
   target:
     - dmg
-    - zip
 dmg:
-  title: Stage Visual Player 3.0 Beta
+  title: Stage Visual Player 3.0

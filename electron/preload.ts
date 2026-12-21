@@ -27,7 +27,11 @@ const svpApi = {
     const listener = (_e: Electron.IpcRendererEvent, data: unknown) => cb(data);
     ipcRenderer.on('svp:backup-packet', listener);
     return () => ipcRenderer.removeListener('svp:backup-packet', listener);
-  }
+  },
+  replaceMediaFile: () => ipcRenderer.invoke('svp:replace-media-file'),
+  winMinimize: () => ipcRenderer.invoke('svp:win-minimize'),
+  winMaximize: () => ipcRenderer.invoke('svp:win-maximize'),
+  winClose: () => ipcRenderer.invoke('svp:win-close')
 };
 
 contextBridge.exposeInMainWorld('svpApi', svpApi);
