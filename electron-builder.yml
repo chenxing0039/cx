@@ -1,0 +1,47 @@
+appId: com.chenxing.svp
+productName: Stage Visual Player
+copyright: Copyright © 2026 Chen Xing
+directories:
+  output: release
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - assets/icon.png
+  - assets/icon.ico
+  - package.json
+extraResources:
+  - from: native/build/Release/svp_native_engine.node
+    to: native/svp_native_engine.node
+fileAssociations:
+  - ext: svp
+    name: Stage Visual Player Project
+    role: Editor
+win:
+  icon: assets/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+mac:
+  icon: assets/icon.png
+  category: public.app-category.video
+  minimumSystemVersion: "10.13.6"
+  extendInfo:
+    LSMinimumSystemVersion: "10.13.6"
+  target:
+    - target: dmg
+      arch:
+        - universal
+    - target: zip
+      arch:
+        - universal
+dmg:
+  title: Stage Visual Player 3.0 Beta (Universal)

@@ -1,0 +1,47 @@
+name: Build SVP 3.0 Beta Installers (Windows & macOS Universal)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install
+      - run: npm run dist:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SVP-3.0-Beta-Windows-x64
+          path: |
+            release/*.exe
+
+  build-macos-universal:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install
+      - name: Build Universal Native Engine (arm64 + x64)
+        run: |
+          cd native
+          npx node-gyp rebuild --arch=arm64
+          cp build/Release/svp_native_engine.node build/svp_arm64.node
+          npx node-gyp rebuild --arch=x64
+          cp build/Release/svp_native_engine.node build/svp_x64.node
+          lipo -create build/svp_arm64.node build/svp_x64.node -output build/Release/svp_native_engine.node
+      - run: npm run build:renderer && npm run build:electron
+      - run: npx electron-builder --mac --universal
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SVP-3.0-Beta-macOS-Universal
+          path: |
+            release/*.dmg
+            release/*.zip
