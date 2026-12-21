@@ -1,4 +1,4 @@
-name: Build SVP 3.0 Beta Installers (Windows & macOS Universal)
+name: Build SVP 3.0 Beta Installers (Windows, macOS Universal & macOS 10.13.6)
 
 on:
   push:
@@ -7,6 +7,7 @@ on:
 
 jobs:
   build-windows:
+    name: Windows x64 (.exe)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,6 +23,7 @@ jobs:
             release/*.exe
 
   build-macos-universal:
+    name: macOS Universal (Intel + Apple Silicon, macOS 11+)
     runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
@@ -30,6 +32,8 @@ jobs:
           node-version: 22
       - run: npm install
       - name: Build Universal Native Engine (arm64 + x64)
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "10.13"
         run: |
           cd native
           npx node-gyp rebuild --arch=arm64
@@ -37,11 +41,39 @@ jobs:
           npx node-gyp rebuild --arch=x64
           cp build/Release/svp_native_engine.node build/svp_x64.node
           lipo -create build/svp_arm64.node build/svp_x64.node -output build/Release/svp_native_engine.node
+          lipo -info build/Release/svp_native_engine.node
       - run: npm run build:renderer && npm run build:electron
       - run: npx electron-builder --mac --universal
       - uses: actions/upload-artifact@v4
         with:
           name: SVP-3.0-Beta-macOS-Universal
+          path: |
+            release/*.dmg
+            release/*.zip
+
+  build-macos-legacy-10-13:
+    name: macOS Legacy Intel (10.13.6+ High Sierra Compatible)
+    runs-on: macos-13
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install
+      - name: Pin Electron 22.3.27 for macOS 10.13.6 High Sierra runtime
+        run: npm install --no-save electron@22.3.27
+      - name: Build x64 Native Engine (10.13 target)
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "10.13"
+        run: |
+          cd native
+          npx node-gyp rebuild --arch=x64
+      - run: npm run build:renderer && npm run build:electron
+      - name: Package macOS 10.13.6+ Intel DMG
+        run: npx electron-builder --mac --x64 -c.mac.artifactName="Stage-Visual-Player-3.0.0-beta.1-macOS-10.13-Intel.\${ext}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SVP-3.0-Beta-macOS-10.13.6-Intel
           path: |
             release/*.dmg
             release/*.zip
