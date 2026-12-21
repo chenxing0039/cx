@@ -24,7 +24,7 @@ jobs:
 
   build-macos-universal:
     name: macOS Universal (Intel + Apple Silicon, macOS 11+)
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -43,7 +43,7 @@ jobs:
           lipo -create build/svp_arm64.node build/svp_x64.node -output build/Release/svp_native_engine.node
           lipo -info build/Release/svp_native_engine.node
       - run: npm run build:renderer && npm run build:electron
-      - run: npx electron-builder --mac --universal
+      - run: npx electron-builder --mac --universal --publish never
       - uses: actions/upload-artifact@v4
         with:
           name: SVP-3.0-Beta-macOS-Universal
@@ -53,7 +53,7 @@ jobs:
 
   build-macos-legacy-10-13:
     name: macOS Legacy Intel (10.13.6+ High Sierra Compatible)
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -70,7 +70,7 @@ jobs:
           npx node-gyp rebuild --arch=x64
       - run: npm run build:renderer && npm run build:electron
       - name: Package macOS 10.13.6+ Intel DMG
-        run: npx electron-builder --mac --x64 -c.mac.artifactName="Stage-Visual-Player-3.0.0-beta.1-macOS-10.13-Intel.\${ext}"
+        run: npx electron-builder --mac --x64 --publish never -c.mac.artifactName="Stage-Visual-Player-3.0.0-beta.1-macOS-10.13-Intel.\${ext}"
       - uses: actions/upload-artifact@v4
         with:
           name: SVP-3.0-Beta-macOS-10.13.6-Intel
