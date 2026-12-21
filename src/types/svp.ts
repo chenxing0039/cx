@@ -194,6 +194,13 @@ export interface ProbedFileResult {
   duration: number;
 }
 
+export interface RunShowPage {
+  id: string;
+  name: string;
+  cues: CueConfig[];
+  cells: Record<string, CellConfig>;
+}
+
 export interface SvpApiBridge {
   getEnv: () => Promise<{
     platform: string;
@@ -201,7 +208,9 @@ export interface SvpApiBridge {
     engineInfo: { version: string; backend: string; hapSupported: boolean; dxv3Supported: boolean; maxOutputs: number };
   }>;
   importMediaFiles: () => Promise<ProbedFileResult[]>;
-  importMediaFolder: () => Promise<ProbedFileResult[]>;
+  importMediaFolder: () => Promise<{ folderName: string; files: ProbedFileResult[] }>;
+  probeDroppedPaths: (paths: string[]) => Promise<{ files: ProbedFileResult[]; folders: Array<{ name: string; files: ProbedFileResult[] }> }>;
+  getPathForFile: (file: File) => string;
   replaceMediaFile: () => Promise<ProbedFileResult | null>;
   revealInFolder: (filePath: string) => Promise<void>;
   saveProject: (payload: { filePath?: string | null; data: string; forceDialog?: boolean }) => Promise<{ canceled: boolean; filePath?: string }>;
@@ -219,6 +228,8 @@ export interface SvpApiBridge {
   winMinimize: () => Promise<void>;
   winMaximize: () => Promise<void>;
   winClose: () => Promise<void>;
+  onRequestClose: (cb: () => void) => () => void;
+  confirmQuit: () => Promise<void>;
 }
 
 declare global {

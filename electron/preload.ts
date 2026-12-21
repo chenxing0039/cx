@@ -1,9 +1,18 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
 const svpApi = {
   getEnv: () => ipcRenderer.invoke('svp:get-env'),
   importMediaFiles: () => ipcRenderer.invoke('svp:import-media-files'),
   importMediaFolder: () => ipcRenderer.invoke('svp:import-media-folder'),
+  probeDroppedPaths: (paths: string[]) => ipcRenderer.invoke('svp:probe-dropped-paths', paths),
+  getPathForFile: (file: File) => {
+    try {
+      if (webUtils && typeof webUtils.getPathForFile === 'function') {
+        return webUtils.getPathForFile(file);
+      }
+    } catch { /* ignore */ }
+    return (file as File & { path?: string }).path || '';
+  },
   revealInFolder: (filePath: string) => ipcRenderer.invoke('svp:reveal-in-folder', filePath),
   saveProject: (payload: { filePath?: string | null; data: string; forceDialog?: boolean }) =>
     ipcRenderer.invoke('svp:save-project', payload),
@@ -31,7 +40,13 @@ const svpApi = {
   replaceMediaFile: () => ipcRenderer.invoke('svp:replace-media-file'),
   winMinimize: () => ipcRenderer.invoke('svp:win-minimize'),
   winMaximize: () => ipcRenderer.invoke('svp:win-maximize'),
-  winClose: () => ipcRenderer.invoke('svp:win-close')
+  winClose: () => ipcRenderer.invoke('svp:win-close'),
+  onRequestClose: (cb: () => void) => {
+    const listener = () => cb();
+    ipcRenderer.on('svp:request-close', listener);
+    return () => ipcRenderer.removeListener('svp:request-close', listener);
+  },
+  confirmQuit: () => ipcRenderer.invoke('svp:confirm-quit')
 };
 
 contextBridge.exposeInMainWorld('svpApi', svpApi);

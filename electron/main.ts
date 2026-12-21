@@ -1,7 +1,24 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, screen, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, net, protocol, screen, shell } from 'electron';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as dgram from 'dgram';
+import { pathToFileURL } from 'url';
+
+// Ensure video playback in secondary output windows is never blocked by Chromium autoplay policy
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'svp-media',
+    privileges: {
+      standard: false,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+      bypassCSP: true
+    }
+  }
+]);
 
 // Optional native C++ N-API engine
 interface NativeProbeResult {
@@ -41,7 +58,9 @@ function loadNativeEngine() {
 }
 
 let mainWindow: BrowserWindow | null = null;
+let allowQuit = false;
 const outputWindows = new Map<string, BrowserWindow>();
+let lastOutputState: unknown = null;
 let udpSocket: dgram.Socket | null = null;
 let backupConfig = { role: 'off' as 'master' | 'backup' | 'off', targetIp: '192.168.10.22', port: 9420 };
 
@@ -79,6 +98,13 @@ function createMainWindow() {
   mainWindow.setMenu(null);
   mainWindow.loadURL(getRendererUrl());
 
+  mainWindow.on('close', (e) => {
+    if (!allowQuit && mainWindow && !mainWindow.isDestroyed()) {
+      e.preventDefault();
+      mainWindow.webContents.send('svp:request-close');
+    }
+  });
+
   mainWindow.on('closed', () => {
     closeAllOutputWindows();
     mainWindow = null;
@@ -87,7 +113,7 @@ function createMainWindow() {
 
 function closeAllOutputWindows() {
   outputWindows.forEach((win) => {
-    if (!win.isDestroyed()) win.close();
+    if (!win.isDestroyed()) win.destroy();
   });
   outputWindows.clear();
 }
@@ -101,25 +127,42 @@ function openOutputWindows(screensPayload: Array<{ id: string; name: string; dis
     const targetDisplay = displays.find((d) => d.id === sc.displayId) || displays[Math.min(idx + 1, displays.length - 1)] || displays[0];
     if (!targetDisplay) return;
 
+    const b = targetDisplay.bounds;
     const win = new BrowserWindow({
-      x: targetDisplay.bounds.x,
-      y: targetDisplay.bounds.y,
-      width: targetDisplay.bounds.width,
-      height: targetDisplay.bounds.height,
+      x: b.x,
+      y: b.y,
+      width: b.width,
+      height: b.height,
       frame: false,
-      fullscreen: true,
+      resizable: false,
+      movable: false,
+      fullscreenable: false,
+      hasShadow: false,
       alwaysOnTop: true,
       skipTaskbar: true,
       backgroundColor: '#000000',
+      show: false,
       webPreferences: {
         preload: path.join(__dirname, 'preload.js'),
         contextIsolation: true,
         nodeIntegration: false,
-        webSecurity: false
+        webSecurity: false,
+        backgroundThrottling: false
       }
     });
 
+    win.setAlwaysOnTop(true, 'screen-saver');
     win.loadURL(getRendererUrl(`#output/${encodeURIComponent(sc.id)}`));
+    win.once('ready-to-show', () => {
+      if (win.isDestroyed()) return;
+      win.setBounds(b);
+      win.showInactive();
+    });
+    win.webContents.once('did-finish-load', () => {
+      if (lastOutputState && !win.isDestroyed()) {
+        win.webContents.send('svp:output-state', lastOutputState);
+      }
+    });
     win.on('closed', () => outputWindows.delete(sc.id));
     outputWindows.set(sc.id, win);
   });
@@ -161,11 +204,20 @@ function sendBackupPacket(packet: Record<string, unknown>) {
 app.whenReady().then(() => {
   loadNativeEngine();
 
-  // Register custom svp-media:// protocol for local files
-  protocol.registerFileProtocol('svp-media', (request, callback) => {
-    const filePath = decodeURIComponent(request.url.replace('svp-media://', ''));
-    callback({ path: filePath });
-  });
+  // Register custom svp-media:// protocol with full HTTP Range streaming support
+  if (typeof protocol.handle === 'function') {
+    protocol.handle('svp-media', (request) => {
+      const filePath = decodeURIComponent(request.url.replace(/^svp-media:\/\//, ''));
+      return net.fetch(pathToFileURL(filePath).href, {
+        headers: request.headers
+      });
+    });
+  } else {
+    protocol.registerFileProtocol('svp-media', (request, callback) => {
+      const filePath = decodeURIComponent(request.url.replace(/^svp-media:\/\//, ''));
+      callback({ path: filePath });
+    });
+  }
 
   createMainWindow();
 
@@ -215,17 +267,51 @@ ipcMain.handle('svp:import-media-files', async () => {
   return res.filePaths.map((fp) => probeLocalFile(fp));
 });
 
+const MEDIA_EXTS = new Set(['.mp4', '.mov', '.mkv', '.webm', '.avi', '.png', '.jpg', '.jpeg', '.webp', '.wav', '.mp3', '.flac', '.aac']);
+
+function scanMediaDir(dir: string) {
+  try {
+    const entries = fs.readdirSync(dir).filter((f) => {
+      const full = path.join(dir, f);
+      try {
+        return fs.statSync(full).isFile() && MEDIA_EXTS.has(path.extname(f).toLowerCase());
+      } catch {
+        return false;
+      }
+    });
+    return entries.map((f) => probeLocalFile(path.join(dir, f)));
+  } catch {
+    return [];
+  }
+}
+
 ipcMain.handle('svp:import-media-folder', async () => {
-  if (!mainWindow) return [];
+  if (!mainWindow) return { folderName: '', files: [] };
   const res = await dialog.showOpenDialog(mainWindow, {
     title: '导入整个文件夹',
     properties: ['openDirectory']
   });
-  if (res.canceled || !res.filePaths[0]) return [];
+  if (res.canceled || !res.filePaths[0]) return { folderName: '', files: [] };
   const dir = res.filePaths[0];
-  const exts = new Set(['.mp4', '.mov', '.mkv', '.webm', '.avi', '.png', '.jpg', '.jpeg', '.webp', '.wav', '.mp3', '.flac', '.aac']);
-  const entries = fs.readdirSync(dir).filter((f) => exts.has(path.extname(f).toLowerCase()));
-  return entries.map((f) => probeLocalFile(path.join(dir, f)));
+  return { folderName: path.basename(dir), files: scanMediaDir(dir) };
+});
+
+ipcMain.handle('svp:probe-dropped-paths', async (_e, paths: string[]) => {
+  const files: ReturnType<typeof probeLocalFile>[] = [];
+  const folders: Array<{ name: string; files: ReturnType<typeof probeLocalFile>[] }> = [];
+  for (const p of paths || []) {
+    if (!p || !fs.existsSync(p)) continue;
+    try {
+      const st = fs.statSync(p);
+      if (st.isDirectory()) {
+        const scanned = scanMediaDir(p);
+        folders.push({ name: path.basename(p), files: scanned });
+      } else if (st.isFile() && MEDIA_EXTS.has(path.extname(p).toLowerCase())) {
+        files.push(probeLocalFile(p));
+      }
+    } catch { /* ignore */ }
+  }
+  return { files, folders };
 });
 
 function probeLocalFile(filePath: string) {
@@ -238,7 +324,17 @@ function probeLocalFile(filePath: string) {
   if (nativeEngine) {
     try { probe = nativeEngine.probeMediaFile(filePath); } catch { probe = null; }
   }
-  const codec = probe?.codec || (isAudio ? ext.slice(1).toUpperCase() : isImage ? ext.slice(1).toUpperCase() : ext === '.mov' ? 'MOV' : 'H.264');
+  const rawCodec = probe?.codec && probe.codec !== 'UNKNOWN' ? probe.codec : '';
+  const fallbackCodec = isAudio
+    ? ext.slice(1).toUpperCase()
+    : isImage
+      ? ext.slice(1).toUpperCase()
+      : ext === '.mov'
+        ? 'MOV'
+        : ext === '.mp4'
+          ? 'H.264'
+          : ext.slice(1).toUpperCase();
+  const codec = rawCodec || fallbackCodec;
   return {
     name: path.basename(filePath),
     path: filePath,
@@ -305,6 +401,7 @@ ipcMain.handle('svp:close-outputs', () => {
 });
 
 ipcMain.on('svp:sync-outputs', (_e, sceneState) => {
+  lastOutputState = sceneState;
   outputWindows.forEach((win) => {
     if (!win.isDestroyed()) win.webContents.send('svp:output-state', sceneState);
   });
@@ -358,4 +455,11 @@ ipcMain.handle('svp:win-maximize', () => {
 
 ipcMain.handle('svp:win-close', () => {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
+});
+
+ipcMain.handle('svp:confirm-quit', () => {
+  allowQuit = true;
+  closeAllOutputWindows();
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
+  else app.quit();
 });

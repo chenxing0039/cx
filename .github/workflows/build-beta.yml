@@ -23,6 +23,7 @@ jobs:
             release/*.exe
 
   build-macos-universal:
+    if: false
     name: macOS Universal Installer (Intel + Apple Silicon .dmg)
     runs-on: macos-15
     steps:
@@ -51,6 +52,7 @@ jobs:
             release/*.dmg
 
   build-macos-legacy-10-13:
+    if: false
     name: macOS Legacy Intel Installer (10.13.6+ High Sierra .dmg)
     runs-on: macos-15
     steps:

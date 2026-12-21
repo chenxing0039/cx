@@ -68,7 +68,8 @@ export function getMediaElement(
   muted: boolean,
   volume: number,
   speed: number,
-  silentPreview = false
+  silentPreview = false,
+  forceMutedOutput = false
 ): HTMLVideoElement | HTMLImageElement | null {
   if (!media.mediaUrl) return null;
   if (media.type === 'image') {
@@ -89,28 +90,27 @@ export function getMediaElement(
       vid.loop = true;
       vid.playsInline = true;
       vid.preload = 'auto';
-      vid.crossOrigin = 'anonymous';
-      if (!silentPreview) attachMediaToAnalyser(vid);
+      if (!silentPreview && !forceMutedOutput) attachMediaToAnalyser(vid);
       videoPool.set(key, vid);
     }
-    vid.muted = silentPreview ? true : muted;
-    vid.volume = silentPreview ? 0 : Math.max(0, Math.min(1, volume));
+    const isSilent = silentPreview || forceMutedOutput;
+    vid.muted = isSilent ? true : muted;
+    vid.volume = isSilent ? 0 : Math.max(0, Math.min(1, volume));
     vid.playbackRate = speed || 1;
     if (playing && vid.paused) {
-      if (!silentPreview && audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+      if (!isSilent && audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
       vid.play().catch(() => {});
     }
     if (!playing && !vid.paused) vid.pause();
     return vid.readyState >= 2 ? vid : null;
   }
-  if (media.type === 'audio' && !silentPreview) {
+  if (media.type === 'audio' && !silentPreview && !forceMutedOutput) {
     let aud = audioPool.get(media.mediaUrl);
     if (!aud) {
       aud = document.createElement('audio');
       aud.src = media.mediaUrl;
       aud.loop = true;
       aud.preload = 'auto';
-      aud.crossOrigin = 'anonymous';
       attachMediaToAnalyser(aud);
       audioPool.set(media.mediaUrl, aud);
     }
@@ -126,9 +126,67 @@ export function getMediaElement(
   return null;
 }
 
-export function pauseAllMediaPools() {
-  videoPool.forEach((v) => { if (!v.paused) v.pause(); });
-  audioPool.forEach((a) => { if (!a.paused) a.pause(); });
+export function pauseAllMediaPools(resetTime = false) {
+  videoPool.forEach((v, k) => {
+    if (k.startsWith('pvw::')) return;
+    if (!v.paused) v.pause();
+    if (resetTime) {
+      try { v.currentTime = 0; } catch { /* ignore */ }
+    }
+  });
+  audioPool.forEach((a) => {
+    if (!a.paused) a.pause();
+    if (resetTime) {
+      try { a.currentTime = 0; } catch { /* ignore */ }
+    }
+  });
+}
+
+export function pausePreviewMediaPool() {
+  videoPool.forEach((v, k) => {
+    if (!k.startsWith('pvw::')) return;
+    if (!v.paused) v.pause();
+  });
+}
+
+export function syncActiveMediaUrls(activeUrls: Set<string>, resetUnused = true) {
+  videoPool.forEach((v, k) => {
+    if (k.startsWith('pvw::')) return;
+    if (!activeUrls.has(k)) {
+      if (!v.paused) v.pause();
+      if (resetUnused) {
+        try { v.currentTime = 0; } catch { /* ignore */ }
+      }
+    }
+  });
+  audioPool.forEach((a, k) => {
+    if (!activeUrls.has(k)) {
+      if (!a.paused) a.pause();
+      if (resetUnused) {
+        try { a.currentTime = 0; } catch { /* ignore */ }
+      }
+    }
+  });
+}
+
+export function getActiveMediaTimes(): Record<string, number> {
+  const times: Record<string, number> = {};
+  videoPool.forEach((v, k) => {
+    if (!k.startsWith('pvw::') && !Number.isNaN(v.currentTime)) {
+      times[k] = v.currentTime;
+    }
+  });
+  return times;
+}
+
+export function syncVideoPoolTimes(times?: Record<string, number>) {
+  if (!times) return;
+  Object.entries(times).forEach(([url, targetSec]) => {
+    const vid = videoPool.get(url);
+    if (vid && vid.readyState >= 1 && Math.abs(vid.currentTime - targetSec) > 0.35) {
+      try { vid.currentTime = targetSec; } catch { /* ignore */ }
+    }
+  });
 }
 
 export function drawScaledSource(
@@ -331,6 +389,7 @@ export function renderLayerContent(
     phaseSec: number;
     alphaMul?: number;
     silentPreview?: boolean;
+    forceMutedOutput?: boolean;
   }
 ) {
   const bf = opts.blackout ? 0 : opts.masterBrightness / 100;
@@ -358,7 +417,8 @@ export function renderLayerContent(
     layer.muted || cell.muted,
     (opts.masterVolume / 100) * (layer.volume / 100) * (cell.volume / 100),
     cell.speed,
-    opts.silentPreview
+    opts.silentPreview,
+    opts.forceMutedOutput
   );
 
   if (domMedia) {
@@ -366,23 +426,12 @@ export function renderLayerContent(
     drawScaledSource(ctx, domMedia, 0, 0, w, h, mode);
   } else if (media.pattern) {
     drawTestPattern(ctx, media, w, h, opts.phaseSec);
-  } else {
+  } else if (!media.mediaUrl) {
     const grad = ctx.createLinearGradient(0, 0, w, h);
     grad.addColorStop(0, media.colorA || '#0284c7');
     grad.addColorStop(1, media.colorB || '#0b1829');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
-    const t = opts.phaseSec * 1.4;
-    ctx.strokeStyle = 'rgba(255,255,255,0.24)';
-    ctx.lineWidth = 1.2;
-    for (let i = 0; i < 3; i++) {
-      ctx.beginPath();
-      for (let px = 0; px <= w; px += 16) {
-        const py = h * (0.26 + i * 0.23) + Math.sin(px * 0.032 + t + i * 1.4) * Math.min(12, h * 0.14);
-        if (px === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-      }
-      ctx.stroke();
-    }
   }
   ctx.filter = 'none';
 
@@ -413,10 +462,38 @@ export function renderScreenToCanvas(
   allMedia: MediaItem[],
   outW: number,
   outH: number,
-  opts: { playing: boolean; hold: boolean; blackout: boolean; masterBrightness: number; masterVolume: number; ts: number }
+  opts: {
+    playing: boolean;
+    hold: boolean;
+    blackout: boolean;
+    masterBrightness: number;
+    masterVolume: number;
+    ts: number;
+    mediaTimes?: Record<string, number>;
+    phaseSec?: number;
+  }
 ) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+  ctx.filter = 'none';
+  ctx.clearRect(0, 0, outW, outH);
   ctx.fillStyle = '#000000';
   ctx.fillRect(0, 0, outW, outH);
+  ctx.restore();
+
+  // Pause & reset any videos not in the current active cue
+  const activeUrls = new Set<string>();
+  if (opts.playing) {
+    layers.forEach((layer) => {
+      if (layer.kind === 'audio' || !layer.visible) return;
+      const cell = cells[`${layer.id}_${activeCueId}`];
+      const media = cell ? allMedia.find((m) => m.id === cell.mediaId) : null;
+      if (media?.mediaUrl) activeUrls.add(media.mediaUrl);
+    });
+  }
+  syncActiveMediaUrls(activeUrls, !opts.playing);
+  if (opts.mediaTimes) syncVideoPoolTimes(opts.mediaTimes);
 
   // Regardless of stage preview screen size, scale the screen's stage region to FILL the physical LED output!
   const scaleX = outW / Math.max(1, screen.w);
@@ -432,6 +509,7 @@ export function renderScreenToCanvas(
     if (layer.kind === 'audio' || !layer.visible) continue;
     const cell = cells[`${layer.id}_${activeCueId}`];
     const media = cell ? allMedia.find((m) => m.id === cell.mediaId) || null : null;
+    if (!cell || !media) continue;
     const lx = (layer.x - screen.x) * scaleX;
     const ly = (layer.y - screen.y) * scaleY;
     const lw = layer.w * scaleX;
@@ -443,7 +521,8 @@ export function renderScreenToCanvas(
     ctx.translate(-lw / 2, -lh / 2);
     renderLayerContent(ctx, layer, cell, media, lw, lh, {
       ...opts,
-      phaseSec: layer.elapsed
+      phaseSec: opts.phaseSec ?? (opts.ts / 1000),
+      forceMutedOutput: true
     });
     ctx.restore();
   }

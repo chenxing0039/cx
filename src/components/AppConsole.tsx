@@ -15,15 +15,21 @@ import {
   MediaFolder,
   MediaItem,
   PlayMode,
+  ProbedFileResult,
+  RunShowPage,
   ScaleMode,
   ScreenConfig,
   ThemeId
 } from '../types/svp';
 import {
   drawTestPattern,
+  getActiveMediaTimes,
+  getMediaElement,
   getRealStereoDb,
   pauseAllMediaPools,
-  renderLayerContent
+  pausePreviewMediaPool,
+  renderLayerContent,
+  syncActiveMediaUrls
 } from '../engine/stageRenderer';
 import { LtcAudioGenerator } from '../engine/ltcGenerator';
 import { MidiManager } from '../engine/midiController';
@@ -76,7 +82,7 @@ const INITIAL_TEST_MEDIA: MediaItem[] = [
   { id: 't6', name: '左右声道 · 440Hz / 880Hz', type: 'audio', codec: 'PCM', duration: 60, res: '48kHz', path: '', hasAudio: true, pattern: 'audio', params: {} }
 ];
 
-const DEFAULT_LAYOUT = { leftW: 264, rightW: 342, stagePct: 52, pvwH: 215 };
+const DEFAULT_LAYOUT = { leftW: 268, rightW: 342, stagePct: 52, pvwH: 215 };
 
 function fmtHMS(sec: number): string {
   const s = Math.max(0, Math.floor(sec));
@@ -89,19 +95,29 @@ function fmtMS(sec: number): string {
 
 function createInitialLayers(): LayerConfig[] {
   return [
-    { id: 'l1', name: 'Layer 1 (左)', kind: 'video', color: '#3898ec', x: 0, y: 0, w: 1920, h: 1080, rotation: 0, opacity: 100, blendMode: 'source-over', scaleMode: 'fit', visible: true, showLabel: true, showCoords: true, locked: false, muted: false, volume: 100, screenId: 'none', lockAspect: false, lockedRatio: 16 / 9, feather: { top: 0, bottom: 0, left: 0, right: 0 }, keying: createDefaultKeying(), elapsed: 0 },
-    { id: 'l2', name: 'Layer 2 (中)', kind: 'video', color: '#34d399', x: 1920, y: 0, w: 1920, h: 1080, rotation: 0, opacity: 100, blendMode: 'source-over', scaleMode: 'fit', visible: true, showLabel: true, showCoords: true, locked: false, muted: false, volume: 100, screenId: 'none', lockAspect: false, lockedRatio: 16 / 9, feather: { top: 0, bottom: 0, left: 0, right: 0 }, keying: createDefaultKeying(), elapsed: 0 },
-    { id: 'l3', name: 'Layer 3 (右)', kind: 'video', color: '#a78bfa', x: 3840, y: 0, w: 1920, h: 1080, rotation: 0, opacity: 100, blendMode: 'source-over', scaleMode: 'fit', visible: true, showLabel: true, showCoords: true, locked: false, muted: false, volume: 100, screenId: 'none', lockAspect: false, lockedRatio: 16 / 9, feather: { top: 0, bottom: 0, left: 0, right: 0 }, keying: createDefaultKeying(), elapsed: 0 },
+    { id: 'l1', name: 'Layer 1', kind: 'video', color: '#3898ec', x: 0, y: 0, w: 1920, h: 1080, rotation: 0, opacity: 100, blendMode: 'source-over', scaleMode: 'fit', visible: true, showLabel: true, showCoords: true, locked: false, muted: false, volume: 100, screenId: 'none', lockAspect: false, lockedRatio: 16 / 9, feather: { top: 0, bottom: 0, left: 0, right: 0 }, keying: createDefaultKeying(), elapsed: 0 },
+    { id: 'l2', name: 'Layer 2', kind: 'video', color: '#34d399', x: 1920, y: 0, w: 1920, h: 1080, rotation: 0, opacity: 100, blendMode: 'source-over', scaleMode: 'fit', visible: true, showLabel: true, showCoords: true, locked: false, muted: false, volume: 100, screenId: 'none', lockAspect: false, lockedRatio: 16 / 9, feather: { top: 0, bottom: 0, left: 0, right: 0 }, keying: createDefaultKeying(), elapsed: 0 },
+    { id: 'l3', name: 'Layer 3', kind: 'video', color: '#a78bfa', x: 3840, y: 0, w: 1920, h: 1080, rotation: 0, opacity: 100, blendMode: 'source-over', scaleMode: 'fit', visible: true, showLabel: true, showCoords: true, locked: false, muted: false, volume: 100, screenId: 'none', lockAspect: false, lockedRatio: 16 / 9, feather: { top: 0, bottom: 0, left: 0, right: 0 }, keying: createDefaultKeying(), elapsed: 0 },
     { id: 'a1', name: 'Audio 1', kind: 'audio', color: '#f59e0b', x: 0, y: 0, w: 0, h: 0, rotation: 0, opacity: 100, blendMode: 'source-over', scaleMode: 'fit', visible: true, showLabel: true, showCoords: false, locked: false, muted: false, volume: 85, screenId: 'none', lockAspect: false, lockedRatio: 1, feather: { top: 0, bottom: 0, left: 0, right: 0 }, keying: createDefaultKeying(), elapsed: 0 }
   ];
 }
 
-function createInitialCues(): CueConfig[] {
+function createInitialCues(prefix = 'c'): CueConfig[] {
+  const ts = Date.now();
   return [
-    { id: 'c1', title: 'Cue 01', name: '开场视觉', section: '主演出', tc: '01:00:00:00', ltcEnabled: false, fadeIn: 0.5, fadeOut: 0.5, endAction: 'hold', jumpTargetCueId: 'c2', hotkey: '1', midi: '未设置', duration: 60, elapsed: 0, mode: 'PLAY', color: '#3898ec', note: '', notes: [] },
-    { id: 'c2', title: 'Cue 02', name: '主舞台演出', section: '主演出', tc: '01:05:00:00', ltcEnabled: false, fadeIn: 0.5, fadeOut: 0.5, endAction: 'hold', jumpTargetCueId: 'c3', hotkey: '2', midi: '未设置', duration: 90, elapsed: 0, mode: 'PLAY', color: '#34d399', note: '', notes: [] },
-    { id: 'c3', title: 'Cue 03', name: '谢幕循环', section: '主演出', tc: '01:15:00:00', ltcEnabled: false, fadeIn: 0.5, fadeOut: 0.5, endAction: 'loop', jumpTargetCueId: 'c1', hotkey: '3', midi: '未设置', duration: 120, elapsed: 0, mode: 'LOOP', color: '#a78bfa', note: '', notes: [] }
+    { id: `${prefix}_${ts}_1`, title: 'Cue 01', name: '', section: '主演出', tc: '01:00:00:00', ltcEnabled: false, fadeIn: 0.5, fadeOut: 0.5, endAction: 'hold', jumpTargetCueId: `${prefix}_${ts}_2`, hotkey: '1', midi: '未设置', duration: 60, elapsed: 0, mode: 'PLAY', color: '#3898ec', note: '', notes: [] },
+    { id: `${prefix}_${ts}_2`, title: 'Cue 02', name: '', section: '主演出', tc: '01:05:00:00', ltcEnabled: false, fadeIn: 0.5, fadeOut: 0.5, endAction: 'hold', jumpTargetCueId: `${prefix}_${ts}_3`, hotkey: '2', midi: '未设置', duration: 60, elapsed: 0, mode: 'PLAY', color: '#34d399', note: '', notes: [] },
+    { id: `${prefix}_${ts}_3`, title: 'Cue 03', name: '', section: '主演出', tc: '01:10:00:00', ltcEnabled: false, fadeIn: 0.5, fadeOut: 0.5, endAction: 'hold', jumpTargetCueId: `${prefix}_${ts}_1`, hotkey: '3', midi: '未设置', duration: 60, elapsed: 0, mode: 'PLAY', color: '#a78bfa', note: '', notes: [] }
   ];
+}
+
+function createInitialPage(index = 1): RunShowPage {
+  return {
+    id: `p_${Date.now()}_${index}`,
+    name: `Run Show ${String(index).padStart(2, '0')}`,
+    cues: createInitialCues(`p${index}`),
+    cells: {}
+  };
 }
 
 function createCellData(media: MediaItem, defaultCueId: string): CellConfig {
@@ -125,7 +141,6 @@ function createCellData(media: MediaItem, defaultCueId: string): CellConfig {
 }
 
 export const AppConsole: React.FC = () => {
-  const [showStartup, setShowStartup] = useState(true);
   const [platform, setPlatform] = useState<string>('win32');
   const [displays, setDisplays] = useState<DisplayInfo[]>([]);
   const [projectPath, setProjectPath] = useState<string | null>(null);
@@ -168,6 +183,8 @@ export const AppConsole: React.FC = () => {
   const [modal, setModal] = useState<'none' | 'prefs' | 'tc' | 'ltc' | 'backup'>('none');
   const [prefTab, setPrefTab] = useState<'general' | 'audio' | 'midi'>('general');
   const [toast, setToast] = useState<string | null>(null);
+  const [inputModal, setInputModal] = useState<{ title: string; value: string; onConfirm: (val: string) => void } | null>(null);
+  const [quitModalOpen, setQuitModalOpen] = useState(false);
 
   // Stage 2D Camera & Mode
   const [stageMode, setStageMode] = useState<'screen' | 'layer'>('layer');
@@ -177,22 +194,41 @@ export const AppConsole: React.FC = () => {
   const [zoomLabel, setZoomLabel] = useState('11%');
   const snapLinesRef = useRef<Array<{ axis: 'x' | 'y'; pos: number; kind: string }>>([]);
 
-  // Core Show Data
-  const [pages, setPages] = useState([{ id: 'p1', name: 'Run Show 01' }]);
+  // Core Show Data (multi-page Run Show with independent cues & cells per page)
+  const [pages, setPages] = useState<RunShowPage[]>(() => [createInitialPage(1)]);
   const [activePageIdx, setActivePageIdx] = useState(0);
   const [screens, setScreens] = useState<ScreenConfig[]>([]);
   const [layers, setLayers] = useState<LayerConfig[]>(createInitialLayers);
-  const [cues, setCues] = useState<CueConfig[]>(createInitialCues);
-  const [cells, setCells] = useState<Record<string, CellConfig>>({});
   const [testMedia, setTestMedia] = useState<MediaItem[]>(INITIAL_TEST_MEDIA);
-  const [mediaFolders, setMediaFolders] = useState<MediaFolder[]>([{ id: 'f_main', name: '工程素材', open: true }]);
+  const [mediaFolders, setMediaFolders] = useState<MediaFolder[]>([]);
   const [userMedia, setUserMedia] = useState<MediaItem[]>([]);
+  const [mediaDragOver, setMediaDragOver] = useState(false);
   const [testOpen, setTestOpen] = useState(true);
   const [mediaFilter, setMediaFilter] = useState<'all' | 'video' | 'image' | 'audio'>('all');
   const [mediaSearch, setMediaSearch] = useState('');
   const [selectedMediaIds, setSelectedMediaIds] = useState<Set<string>>(new Set());
   const [selectedMediaId, setSelectedMediaId] = useState<string>('');
   const [flashMediaId, setFlashMediaId] = useState<string | null>(null);
+
+  // Active page cues & cells accessors (keeps all existing setCues/setCells calls working seamlessly per page!)
+  const safePageIdx = Math.min(activePageIdx, Math.max(0, pages.length - 1));
+  const currentPage = pages[safePageIdx];
+  const cues = currentPage.cues;
+  const cells = currentPage.cells;
+  const setCues = (updater: CueConfig[] | ((prev: CueConfig[]) => CueConfig[])) => {
+    setPages((prevPages) => prevPages.map((pg, idx) => {
+      if (idx !== safePageIdx) return pg;
+      const nextCues = typeof updater === 'function' ? updater(pg.cues) : updater;
+      return { ...pg, cues: nextCues };
+    }));
+  };
+  const setCells = (updater: Record<string, CellConfig> | ((prev: Record<string, CellConfig>) => Record<string, CellConfig>)) => {
+    setPages((prevPages) => prevPages.map((pg, idx) => {
+      if (idx !== safePageIdx) return pg;
+      const nextCells = typeof updater === 'function' ? updater(pg.cells) : updater;
+      return { ...pg, cells: nextCells };
+    }));
+  };
 
   // Selection & Playback
   const [inspectorTarget, setInspectorTarget] = useState<InspectorTarget>('layer');
@@ -205,9 +241,9 @@ export const AppConsole: React.FC = () => {
   const [playbackSync, setPlaybackSync] = useState(true);
   const transitionRef = useRef<{ fromCueIdx: number; toCueIdx: number; startTs: number; durationMs: number } | null>(null);
 
-  // Silent Preview Monitor (PVW)
-  const [preview, setPreview] = useState<{ mode: 'cue' | 'media'; cueIdx: number; layerIdx: number; mediaId: string; locked: boolean; playing: boolean }>({
-    mode: 'cue', cueIdx: 0, layerIdx: -1, mediaId: '', locked: false, playing: true
+  // Silent Preview Monitor (PVW) — ONLY active when user clicks Eye icon!
+  const [preview, setPreview] = useState<{ mode: 'idle' | 'cue' | 'media'; cueIdx: number; layerIdx: number; mediaId: string; locked: boolean; playing: boolean }>({
+    mode: 'idle', cueIdx: -1, layerIdx: -1, mediaId: '', locked: false, playing: true
   });
   const previewElapsedRef = useRef(0);
   const [pvwTimeDisplay, setPvwTimeDisplay] = useState('00:00');
@@ -295,30 +331,53 @@ export const AppConsole: React.FC = () => {
         stopCue(stateRef.current.activeCueIdx);
       }
     });
-    return () => { unsub?.(); };
+    const unsubClose = window.svpApi?.onRequestClose(() => {
+      setQuitModalOpen(true);
+    });
+    return () => { unsub?.(); unsubClose?.(); };
   }, []);
 
   // 5-minute .svp autosave
   useEffect(() => {
-    if (showStartup || autosaveMin <= 0) return;
+    if (autosaveMin <= 0) return;
     const id = window.setInterval(() => {
-      const payload = JSON.stringify({ projectName, screens, layers, cues, cells, mediaFolders, userMedia }, null, 2);
+      const payload = JSON.stringify({ projectName, screens, layers, pages, cues, cells, mediaFolders, userMedia }, null, 2);
       window.svpApi?.autosaveProject({ projectName, data: payload }).catch(() => {});
     }, autosaveMin * 60 * 1000);
     return () => window.clearInterval(id);
-  }, [showStartup, autosaveMin, projectName, screens, layers, cues, cells, mediaFolders, userMedia]);
+  }, [autosaveMin, projectName, screens, layers, pages, cues, cells, mediaFolders, userMedia]);
 
-  // Sync outputs to physical LED windows
+  const buildOutputPayload = () => {
+    const st = stateRef.current;
+    const activeCue = st.cues[st.activeCueIdx];
+    return {
+      screens: st.screens,
+      layers: st.layers,
+      cells: st.cells,
+      allMedia: st.allMedia,
+      activeCueId: activeCue?.id || '',
+      isPlaying: st.playState === 'playing',
+      hold: st.hold,
+      blackout: st.blackout,
+      masterBrightness: st.masterBrightness,
+      masterVolume: st.masterVolume,
+      mediaTimes: getActiveMediaTimes()
+    };
+  };
+
+  // Sync outputs immediately on any state change AND every 250ms while active
   useEffect(() => {
     if (!outputsActive) return;
-    const activeCue = cues[activeCueIdx];
-    window.svpApi?.syncOutputs({
-      screens, layers, cells, allMedia,
-      activeCueId: activeCue?.id || '',
-      playing: playState === 'playing',
-      hold, blackout, masterBrightness, masterVolume
-    });
+    window.svpApi?.syncOutputs(buildOutputPayload());
   }, [outputsActive, screens, layers, cells, allMedia, cues, activeCueIdx, playState, hold, blackout, masterBrightness, masterVolume]);
+
+  useEffect(() => {
+    if (!outputsActive) return;
+    const id = window.setInterval(() => {
+      window.svpApi?.syncOutputs(buildOutputPayload());
+    }, 250);
+    return () => window.clearInterval(id);
+  }, [outputsActive]);
 
   // Helper getters
   const cellKey = (lIdx: number, cIdx: number) => {
@@ -329,27 +388,70 @@ export const AppConsole: React.FC = () => {
   const findMedia = (id: string) => allMedia.find((m) => m.id === id) || null;
   const isCellPlaying = (lIdx: number, cIdx: number) => playState === 'playing' && cIdx === activeCueIdx && !!getCell(lIdx, cIdx);
 
+  const getCueMediaUrls = (cIdx: number): Set<string> => {
+    const urls = new Set<string>();
+    const st = stateRef.current;
+    const cue = st.cues[cIdx];
+    if (!cue) return urls;
+    st.layers.forEach((l) => {
+      const cell = st.cells[`${l.id}_${cue.id}`];
+      const m = cell ? st.allMedia.find((x) => x.id === cell.mediaId) : null;
+      if (m?.mediaUrl) urls.add(m.mediaUrl);
+    });
+    return urls;
+  };
+
+  const cueHasAnyMedia = (cIdx: number): boolean => {
+    const st = stateRef.current;
+    const cue = st.cues[cIdx];
+    if (!cue) return false;
+    return st.layers.some((l) => {
+      const cell = st.cells[`${l.id}_${cue.id}`];
+      return !!(cell && st.allMedia.some((x) => x.id === cell.mediaId));
+    });
+  };
+
   // ==================== TRANSPORT & CROSSFADE ====================
   const triggerCue = (cIdx: number, fromBackup = false) => {
     if (cIdx < 0 || cIdx >= stateRef.current.cues.length) return;
     const curActive = stateRef.current.activeCueIdx;
     const curPlay = stateRef.current.playState;
+    const targetHasMedia = cueHasAnyMedia(cIdx);
+
     if (curActive === cIdx) {
-      const next = curPlay === 'playing' ? 'paused' : 'playing';
-      setPlayState(next);
-      if (next === 'paused') pauseAllMediaPools();
-    } else {
-      const targetCue = stateRef.current.cues[cIdx];
-      const fadeSec = Math.max(0, Number(targetCue?.fadeIn ?? 0.5));
-      if (fadeSec > 0 && curPlay !== 'stopped') {
-        transitionRef.current = { fromCueIdx: curActive, toCueIdx: cIdx, startTs: performance.now(), durationMs: fadeSec * 1000 };
-      } else {
+      if (!targetHasMedia) {
+        pauseAllMediaPools(true);
         transitionRef.current = null;
+        setPlayState('stopped');
+      } else {
+        const next = curPlay === 'playing' ? 'paused' : 'playing';
+        setPlayState(next);
+        if (next === 'paused') pauseAllMediaPools(false);
       }
-      setActiveCueIdx(cIdx);
-      setCues((prev) => prev.map((c, i) => (i === cIdx ? { ...c, elapsed: 0 } : c)));
-      setLayers((prev) => prev.map((l) => ({ ...l, elapsed: 0 })));
-      setPlayState('playing');
+    } else {
+      // Switching to a DIFFERENT Cue: ALWAYS stop & reset old cue's audio/video immediately!
+      if (!targetHasMedia) {
+        // Switching to an EMPTY Cue stops ALL playback & sound immediately!
+        pauseAllMediaPools(true);
+        transitionRef.current = null;
+        setActiveCueIdx(cIdx);
+        setLayers((prev) => prev.map((l) => ({ ...l, elapsed: 0 })));
+        setPlayState('stopped');
+      } else {
+        const nextUrls = getCueMediaUrls(cIdx);
+        syncActiveMediaUrls(nextUrls, true);
+        const targetCue = stateRef.current.cues[cIdx];
+        const fadeSec = Math.max(0, Number(targetCue?.fadeIn ?? 0.5));
+        if (fadeSec > 0 && curPlay !== 'stopped') {
+          transitionRef.current = { fromCueIdx: curActive, toCueIdx: cIdx, startTs: performance.now(), durationMs: fadeSec * 1000 };
+        } else {
+          transitionRef.current = null;
+        }
+        setActiveCueIdx(cIdx);
+        setCues((prev) => prev.map((c, i) => (i === cIdx ? { ...c, elapsed: 0 } : c)));
+        setLayers((prev) => prev.map((l) => ({ ...l, elapsed: 0 })));
+        setPlayState('playing');
+      }
     }
     if (!fromBackup && backupRole === 'master') {
       window.svpApi?.sendBackupPacket({ type: 'trigger_cue', cueIdx: cIdx });
@@ -360,7 +462,7 @@ export const AppConsole: React.FC = () => {
     if (cIdx === activeCueIdx) {
       setPlayState('stopped');
       transitionRef.current = null;
-      pauseAllMediaPools();
+      pauseAllMediaPools(true);
       setLayers((prev) => prev.map((l) => ({ ...l, elapsed: 0 })));
     }
     setCues((prev) => prev.map((c, i) => (i === cIdx ? { ...c, elapsed: 0 } : c)));
@@ -370,19 +472,56 @@ export const AppConsole: React.FC = () => {
   const resetCue = (cIdx: number) => {
     setCues((prev) => prev.map((c, i) => (i === cIdx ? { ...c, elapsed: 0 } : c)));
     if (cIdx === activeCueIdx) {
+      pauseAllMediaPools(true);
       setLayers((prev) => prev.map((l) => ({ ...l, elapsed: 0 })));
       if (playState === 'stopped') setPlayState('paused');
     }
   };
 
   // ==================== MEDIA & PROJECT OPERATIONS ====================
-  const handleImportMedia = async (folderId?: string) => {
-    const probed = await window.svpApi?.importMediaFiles();
-    if (!probed || !probed.length) return;
-    const fid = folderId || mediaFolders[0]?.id || 'f_main';
-    const added: MediaItem[] = probed.map((p, idx) => ({
-      id: `m_${Date.now()}_${idx}`,
-      folderId: fid,
+  const enrichMediaMetadata = (items: MediaItem[]) => {
+    items.forEach((item) => {
+      if (!item.mediaUrl) return;
+      if (item.type === 'video') {
+        const v = document.createElement('video');
+        v.preload = 'metadata';
+        v.src = item.mediaUrl;
+        v.onloadedmetadata = () => {
+          const w = v.videoWidth || 0;
+          const h = v.videoHeight || 0;
+          const dur = Number.isFinite(v.duration) && v.duration > 0 ? Math.round(v.duration) : item.duration;
+          setUserMedia((prev) => prev.map((m) => (m.id === item.id ? {
+            ...m,
+            res: w && h ? `${w}×${h}` : m.res,
+            duration: dur
+          } : m)));
+          v.src = '';
+        };
+      } else if (item.type === 'audio') {
+        const a = document.createElement('audio');
+        a.preload = 'metadata';
+        a.src = item.mediaUrl;
+        a.onloadedmetadata = () => {
+          const dur = Number.isFinite(a.duration) && a.duration > 0 ? Math.round(a.duration) : item.duration;
+          setUserMedia((prev) => prev.map((m) => (m.id === item.id ? { ...m, duration: dur } : m)));
+          a.src = '';
+        };
+      } else if (item.type === 'image') {
+        const img = new Image();
+        img.onload = () => {
+          if (img.naturalWidth && img.naturalHeight) {
+            setUserMedia((prev) => prev.map((m) => (m.id === item.id ? { ...m, res: `${img.naturalWidth}×${img.naturalHeight}` } : m)));
+          }
+        };
+        img.src = item.mediaUrl;
+      }
+    });
+  };
+
+  const buildMediaItems = (probed: ProbedFileResult[], folderId?: string): MediaItem[] =>
+    probed.map((p, idx) => ({
+      id: `m_${Date.now()}_${Math.random().toString(36).slice(2, 6)}_${idx}`,
+      folderId,
       name: p.name,
       type: p.type,
       codec: p.codec,
@@ -395,35 +534,117 @@ export const AppConsole: React.FC = () => {
       colorA: '#0284c7',
       colorB: '#0b1829'
     }));
+
+  const handleImportMedia = async (folderId?: string) => {
+    const probed = await window.svpApi?.importMediaFiles();
+    if (!probed || !probed.length) return;
+    const added = buildMediaItems(probed, folderId);
     setUserMedia((prev) => [...added, ...prev]);
+    enrichMediaMetadata(added);
     showToastMsg(`已导入 ${added.length} 个媒体文件`);
+  };
+
+  const handleImportFolder = async () => {
+    const res = await window.svpApi?.importMediaFolder();
+    if (!res || !res.folderName) return;
+    const fid = `f_${Date.now()}`;
+    setMediaFolders((prev) => [...prev, { id: fid, name: res.folderName, open: true }]);
+    if (res.files.length) {
+      const added = buildMediaItems(res.files, fid);
+      setUserMedia((prev) => [...added, ...prev]);
+      enrichMediaMetadata(added);
+      showToastMsg(`已导入文件夹「${res.folderName}」(${added.length} 个文件)`);
+    } else {
+      showToastMsg(`已创建空文件夹「${res.folderName}」`);
+    }
+  };
+
+  const handleDropFilesToMedia = async (e: React.DragEvent, targetFolderId?: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setMediaDragOver(false);
+    if (!e.dataTransfer.files || e.dataTransfer.files.length === 0) return;
+    const paths: string[] = [];
+    for (let i = 0; i < e.dataTransfer.files.length; i++) {
+      const f = e.dataTransfer.files[i];
+      const p = window.svpApi?.getPathForFile(f) || (f as File & { path?: string }).path || '';
+      if (p) paths.push(p);
+    }
+    if (!paths.length) return;
+    const res = await window.svpApi?.probeDroppedPaths(paths);
+    if (!res) return;
+    const allAdded: MediaItem[] = [];
+    if (res.files.length) {
+      allAdded.push(...buildMediaItems(res.files, targetFolderId));
+    }
+    if (res.folders.length) {
+      const newFolders: MediaFolder[] = [];
+      res.folders.forEach((fld, i) => {
+        const fid = `f_${Date.now()}_${i}`;
+        newFolders.push({ id: fid, name: fld.name, open: true });
+        allAdded.push(...buildMediaItems(fld.files, fid));
+      });
+      setMediaFolders((prev) => [...prev, ...newFolders]);
+    }
+    if (allAdded.length) {
+      setUserMedia((prev) => [...allAdded, ...prev]);
+      enrichMediaMetadata(allAdded);
+      showToastMsg(`已拖入导入 ${allAdded.length} 个媒体文件`);
+    } else if (res.folders.length) {
+      showToastMsg(`已导入 ${res.folders.length} 个文件夹`);
+    }
   };
 
   const handleReplaceMedia = async (mediaId: string) => {
     const probed = await window.svpApi?.replaceMediaFile();
     if (!probed) return;
-    setUserMedia((prev) => prev.map((m) => (m.id === mediaId ? {
-      ...m,
+    const updatedItem: MediaItem = {
+      id: mediaId,
       name: probed.name,
       path: probed.path,
       mediaUrl: probed.mediaUrl,
       type: probed.type,
       codec: probed.codec,
       res: `${probed.width}×${probed.height}`,
-      duration: probed.duration
-    } : m)));
+      duration: probed.duration,
+      hasAudio: probed.type === 'audio' || probed.type === 'video'
+    };
+    setUserMedia((prev) => prev.map((m) => (m.id === mediaId ? { ...m, ...updatedItem } : m)));
+    enrichMediaMetadata([updatedItem]);
     showToastMsg(`已替换源文件：${probed.name}`);
   };
 
-  const handleSaveProject = async (forceDialog = false) => {
-    const data = JSON.stringify({ projectName, screens, layers, cues, cells, mediaFolders, userMedia }, null, 2);
+  const handleSaveProject = async (forceDialog = false): Promise<boolean> => {
+    const data = JSON.stringify({ projectName, screens, layers, pages, cues, cells, mediaFolders, userMedia }, null, 2);
     const res = await window.svpApi?.saveProject({ filePath: projectPath, data, forceDialog });
     if (res && !res.canceled && res.filePath) {
       setProjectPath(res.filePath);
       const base = res.filePath.split(/[/\\]/).pop()?.replace(/\.svp$/i, '') || projectName;
       setProjectName(base);
       showToastMsg(`已保存工程：${base}.svp`);
+      return true;
     }
+    return false;
+  };
+
+  const handleCloseAndSaveProject = async () => {
+    const saved = await handleSaveProject(false);
+    if (!saved) return;
+    pauseAllMediaPools(true);
+    pausePreviewMediaPool();
+    setPlayState('stopped');
+    setScreens([]);
+    setLayers(createInitialLayers());
+    setPages([createInitialPage(1)]);
+    setActivePageIdx(0);
+    setActiveCueIdx(0);
+    setSelectedCueIdx(0);
+    setMediaFolders([]);
+    setUserMedia([]);
+    setProjectPath(null);
+    setProjectName('未命名演出工程');
+    setPreview({ mode: 'idle', cueIdx: -1, layerIdx: -1, mediaId: '', locked: false, playing: true });
+    showToastMsg('已保存并关闭当前工程');
   };
 
   const handleOpenProject = async () => {
@@ -431,15 +652,21 @@ export const AppConsole: React.FC = () => {
     if (!res || res.canceled || !res.data) return;
     try {
       const parsed = JSON.parse(res.data);
+      pauseAllMediaPools(true);
+      setPlayState('stopped');
       if (parsed.screens) setScreens(parsed.screens);
       if (parsed.layers) setLayers(parsed.layers);
-      if (parsed.cues) setCues(parsed.cues);
-      if (parsed.cells) setCells(parsed.cells);
+      if (Array.isArray(parsed.pages) && parsed.pages.length) {
+        setPages(parsed.pages);
+        setActivePageIdx(0);
+      } else if (parsed.cues) {
+        setPages([{ id: 'p_loaded', name: 'Run Show 01', cues: parsed.cues, cells: parsed.cells || {} }]);
+        setActivePageIdx(0);
+      }
       if (parsed.mediaFolders) setMediaFolders(parsed.mediaFolders);
       if (parsed.userMedia) setUserMedia(parsed.userMedia);
       if (parsed.projectName) setProjectName(parsed.projectName);
       setProjectPath(res.filePath || null);
-      setShowStartup(false);
       showToastMsg('已加载 SVP 工程');
     } catch {
       showToastMsg('工程文件解析失败');
@@ -457,10 +684,14 @@ export const AppConsole: React.FC = () => {
       showToastMsg('请先点击「+ 屏幕」添加输出屏幕');
       return;
     }
+    // Pre-cache current scene state in main process before opening output windows
+    window.svpApi?.syncOutputs(buildOutputPayload());
     const res = await window.svpApi?.openOutputs(
       screens.map((s) => ({ id: s.id, name: s.name, displayId: s.displayId, x: s.x, y: s.y, w: s.w, h: s.h }))
     );
     setOutputsActive(true);
+    // Push again after windows mount
+    window.setTimeout(() => window.svpApi?.syncOutputs(buildOutputPayload()), 350);
     showToastMsg(`已启用 ${res?.count || screens.length} 路物理输出`);
   };
 
@@ -527,8 +758,13 @@ export const AppConsole: React.FC = () => {
   // ==================== KEYBOARD SHORTCUTS ====================
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (showStartup) return;
+      if (inputModal || quitModalOpen) return;
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes((document.activeElement as HTMLElement)?.tagName)) return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        triggerCue(stateRef.current.activeCueIdx);
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') { e.preventDefault(); copySelection(); return; }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') { e.preventDefault(); pasteSelection(); return; }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); handleSaveProject(false); return; }
@@ -557,7 +793,6 @@ export const AppConsole: React.FC = () => {
 
   // ==================== 60FPS STAGE & SILENT PVW RENDER LOOP ====================
   useEffect(() => {
-    if (showStartup) return;
     let rafId = 0;
     let lastTs = performance.now();
     let uiAccum = 0;
@@ -611,10 +846,8 @@ export const AppConsole: React.FC = () => {
             phaseSec: l.elapsed,
             alphaMul
           });
-        } else if (showFrames) {
-          ctx.fillStyle = 'rgba(18,20,24,0.68)';
-          ctx.fillRect(0, 0, w, h);
         }
+        // Empty layers stay 100% transparent inside — NEVER dim or obscure lower layers!
 
         if (showFrames) {
           const isSel = st.stageMode === 'layer' && st.selectedLayerIdx === lIdx;
@@ -648,17 +881,39 @@ export const AppConsole: React.FC = () => {
       resizeCanvases();
       const st = stateRef.current;
 
-      // Advance live playback clocks in-place
+      // Advance live playback clocks in-place & keep audio-only layers in sync
       const activeCue = st.cues[st.activeCueIdx];
-      if (st.playState === 'playing' && !st.hold && activeCue) {
-        activeCue.elapsed += dt;
-        st.layers.forEach((l) => { l.elapsed = Math.min(activeCue.duration, l.elapsed + dt); });
-        if (activeCue.elapsed >= activeCue.duration) {
-          activeCue.elapsed = 0;
-          st.layers.forEach((l) => { l.elapsed = 0; });
+      const activeUrls = new Set<string>();
+      if (st.playState === 'playing' && activeCue) {
+        st.layers.forEach((l) => {
+          if (!l.visible && l.kind !== 'audio') return;
+          const cell = st.cells[`${l.id}_${activeCue.id}`];
+          const media = cell ? st.allMedia.find((m) => m.id === cell.mediaId) || null : null;
+          if (media?.mediaUrl) activeUrls.add(media.mediaUrl);
+          if (l.kind === 'audio' && cell && media) {
+            getMediaElement(
+              media,
+              !st.hold,
+              l.muted || cell.muted,
+              (st.masterVolume / 100) * (l.volume / 100) * (cell.volume / 100),
+              cell.speed,
+              false
+            );
+          }
+        });
+        syncActiveMediaUrls(activeUrls, false);
+        if (!st.hold) {
+          activeCue.elapsed += dt;
+          st.layers.forEach((l) => { l.elapsed = Math.min(activeCue.duration, l.elapsed + dt); });
+          if (activeCue.elapsed >= activeCue.duration) {
+            activeCue.elapsed = 0;
+            st.layers.forEach((l) => { l.elapsed = 0; });
+          }
         }
+      } else {
+        pauseAllMediaPools(st.playState === 'stopped');
       }
-      if (st.panels.preview && st.preview.playing) {
+      if (st.panels.preview && st.preview.mode !== 'idle' && st.preview.playing) {
         previewElapsedRef.current = (previewElapsedRef.current + dt) % 60;
       }
 
@@ -755,7 +1010,7 @@ export const AppConsole: React.FC = () => {
         }
       }
 
-      // 2) Draw Silent PVW Monitor
+      // 2) Draw Silent PVW Monitor (ONLY when explicitly triggered via Eye button)
       const pc = pvwCanvasRef.current;
       if (pc && st.panels.preview) {
         const pctx = pc.getContext('2d');
@@ -764,7 +1019,9 @@ export const AppConsole: React.FC = () => {
           const vw = pc.width / dpr, vh = pc.height / dpr;
           pctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           pctx.clearRect(0, 0, vw, vh);
-          if (st.preview.mode === 'cue') {
+          if (st.preview.mode === 'idle') {
+            pausePreviewMediaPool();
+          } else if (st.preview.mode === 'cue') {
             const cue = st.cues[st.preview.cueIdx];
             const vLayers = st.layers.map((l, idx) => ({ l, idx })).filter((x) => x.l.kind === 'video' && x.l.visible);
             if (cue && vLayers.length) {
@@ -785,7 +1042,7 @@ export const AppConsole: React.FC = () => {
                     playing: st.preview.playing, hold: false, blackout: false, masterBrightness: 100, masterVolume: 0,
                     phaseSec: previewElapsedRef.current, silentPreview: true
                   });
-                } else { pctx.fillStyle = 'rgba(20,22,26,0.75)'; pctx.fillRect(0, 0, w, h); }
+                }
                 pctx.globalCompositeOperation = 'source-over'; pctx.globalAlpha = 1;
                 pctx.strokeStyle = 'rgba(161,166,178,0.45)'; pctx.lineWidth = 1; pctx.strokeRect(0, 0, w, h);
                 pctx.fillStyle = '#d1d5db'; pctx.font = '600 9px sans-serif'; pctx.fillText(l.name, 4, 11);
@@ -894,7 +1151,7 @@ export const AppConsole: React.FC = () => {
 
     rafId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafId);
-  }, [showStartup, endingAlert]);
+  }, [endingAlert]);
 
   // ==================== STAGE 2D INTERACTION (PAN, WHEEL ZOOM, DRAG/RESIZE + GRID SNAPPING) ====================
   const zoomStageBy = (factor: number, cx?: number, cy?: number) => {
@@ -1067,37 +1324,6 @@ export const AppConsole: React.FC = () => {
     window.addEventListener('mouseup', onUp);
   };
 
-  // ==================== STARTUP SPLASH (CLEAN, ZERO QUICK TOOLS) ====================
-  if (showStartup) {
-    return (
-      <div className="h-screen w-screen flex flex-col items-center justify-between p-10" style={{ background: 'radial-gradient(circle at 50% 35%, #16181f 0%, #090a0c 72%)' }}>
-        <div className="w-full flex justify-end app-drag h-6">
-          {platform !== 'darwin' && (
-            <button onClick={() => window.svpApi?.winClose()} className="app-no-drag w-7 h-6 flex items-center justify-center rounded hover:bg-rose-600/80 text-zinc-400 hover:text-white">✕</button>
-          )}
-        </div>
-        <div className="flex flex-col items-center gap-5">
-          <img src={logoImg} alt="SVP" className="w-28 h-28 rounded-2xl shadow-2xl" />
-          <div className="text-center space-y-1">
-            <h1 className="text-2xl font-bold tracking-wide text-white">Stage Visual Player</h1>
-            <div className="mono text-xs" style={{ color: 'var(--text-muted)' }}>Version 3.0</div>
-          </div>
-          <div className="flex items-center gap-3 mt-4">
-            <button onClick={() => setShowStartup(false)} className="px-6 py-2.5 rounded-md text-xs font-semibold text-white" style={{ background: 'var(--accent-solid)' }}>
-              新建空白工程
-            </button>
-            <button onClick={handleOpenProject} className="px-6 py-2.5 rounded-md text-xs font-semibold pro-btn">
-              打开工程 (.svp)
-            </button>
-          </div>
-        </div>
-        <div className="mono text-[10px] tracking-[0.28em]" style={{ color: 'var(--text-muted)' }}>
-          STAGE VISUAL PLAYER · CHEN XING
-        </div>
-      </div>
-    );
-  }
-
   // ==================== HELPERS FOR INSPECTOR RENDERING ====================
   const ParamRow = ({ label, val, min, max, step = 1, unit = '%', defVal = 0, onChange }: {
     label: string; val: number; min: number; max: number; step?: number; unit?: string; defVal?: number; onChange: (v: number) => void;
@@ -1140,13 +1366,15 @@ export const AppConsole: React.FC = () => {
   const menus: Array<{ label: string; items: Array<{ text?: string; divider?: boolean; checked?: boolean; fn?: () => void }> }> = [
     {
       label: '文件', items: [
-        { text: '新建工程', fn: () => { setScreens([]); setLayers(createInitialLayers()); setCues(createInitialCues()); setCells({}); setProjectPath(null); showToastMsg('已新建空白工程'); } },
+        { text: '新建工程', fn: () => { pauseAllMediaPools(true); setPlayState('stopped'); setScreens([]); setLayers(createInitialLayers()); setPages([createInitialPage(1)]); setActivePageIdx(0); setActiveCueIdx(0); setSelectedCueIdx(0); setMediaFolders([]); setUserMedia([]); setProjectPath(null); setProjectName('未命名演出工程'); setPreview({ mode: 'idle', cueIdx: -1, layerIdx: -1, mediaId: '', locked: false, playing: true }); showToastMsg('已新建空白工程'); } },
         { text: '打开工程', fn: handleOpenProject },
         { text: '保存工程', fn: () => handleSaveProject(false) },
         { text: '导出工程', fn: () => handleSaveProject(true) },
         { divider: true },
         { text: '导入媒体文件', fn: () => handleImportMedia() },
-        { text: '关闭工程并返回启动页', fn: () => { pauseAllMediaPools(); setShowStartup(true); } }
+        { text: '导入文件夹', fn: () => handleImportFolder() },
+        { divider: true },
+        { text: '关闭工程并保存', fn: () => handleCloseAndSaveProject() }
       ]
     },
     {
@@ -1177,7 +1405,7 @@ export const AppConsole: React.FC = () => {
     },
     {
       label: '播放', items: [
-        { text: '播放 / 暂停', fn: () => triggerCue(activeCueIdx) },
+        { text: '播放 / 暂停 (Space)', fn: () => triggerCue(activeCueIdx) },
         { text: '触发下一 Cue', fn: () => triggerCue((activeCueIdx + 1) % cues.length) },
         { text: '重置当前 Cue', fn: () => resetCue(activeCueIdx) },
         { text: '全部停止', fn: () => stopCue(activeCueIdx) }
@@ -1239,7 +1467,7 @@ export const AppConsole: React.FC = () => {
   const insertCueAt = (pos: number) => {
     const n = cues.length + 1;
     const nc: CueConfig = {
-      id: `c_${Date.now()}`, title: `Cue ${String(n).padStart(2, '0')}`, name: '新节目', section: '主演出',
+      id: `c_${Date.now()}`, title: `Cue ${String(n).padStart(2, '0')}`, name: '', section: '主演出',
       tc: '01:00:00:00', ltcEnabled: false, fadeIn: 0.5, fadeOut: 0.5, endAction: 'hold',
       jumpTargetCueId: cues[0]?.id || '', hotkey: '', midi: '未设置', duration: 60, elapsed: 0,
       mode: 'PLAY', color: CUE_PALETTE[(n - 1) % CUE_PALETTE.length], note: '', notes: []
@@ -1366,30 +1594,30 @@ export const AppConsole: React.FC = () => {
   return (
     <div className="flex flex-col h-screen w-screen overflow-hidden" onClick={() => { setOpenMenu(null); setCdPopoverOpen(false); setCtxMenu(null); }}>
 
-      {/* UNIFIED SINGLE FRAMELESS TOP BAR */}
-      <header className={`h-[62px] shrink-0 border-b px-3 flex items-center justify-between relative z-30 app-drag ${platform === 'darwin' ? 'pl-20' : ''}`} style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
-        <div className="flex flex-col justify-between h-full py-1.5 shrink-0 z-10 app-no-drag">
-          <div className="flex items-center gap-2">
-            <img src={logoImg} alt="SVP" className="w-5 h-5 rounded object-contain" />
-            <span className="text-[13px] font-semibold tracking-wide" style={{ color: 'var(--text-primary)' }}>Stage Visual Player</span>
+      {/* UNIFIED SINGLE FRAMELESS TOP BAR (ENLARGED MENU BAR) */}
+      <header className={`h-[72px] shrink-0 border-b px-3.5 flex items-center justify-between relative z-30 app-drag ${platform === 'darwin' ? 'pl-20' : ''}`} style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
+        <div className="flex flex-col justify-between h-full py-2 shrink-0 z-10 app-no-drag">
+          <div className="flex items-center gap-2.5">
+            <img src={logoImg} alt="SVP" className="w-6 h-6 rounded object-contain" />
+            <span className="text-[15px] font-semibold tracking-wide" style={{ color: 'var(--text-primary)' }}>Stage Visual Player</span>
           </div>
-          <nav className="flex items-center gap-0.5 text-xs relative">
+          <nav className="flex items-center gap-1 relative">
             {menus.map((m) => (
               <div key={m.label} className="relative">
                 <button
                   onClick={(e) => { e.stopPropagation(); setOpenMenu(openMenu === m.label ? null : m.label); }}
                   onMouseEnter={() => { if (openMenu && openMenu !== m.label) setOpenMenu(m.label); }}
-                  className="px-2 py-0.5 rounded text-[11px]"
+                  className="px-3 py-1 rounded text-[13px] font-medium transition-colors"
                   style={openMenu === m.label ? { background: 'var(--bg-surface-hover)', color: '#fff' } : { color: 'var(--text-secondary)' }}>
                   {m.label}
                 </button>
                 {openMenu === m.label && (
-                  <div className="absolute left-0 top-6 w-48 border rounded shadow-2xl py-1 z-50" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }}>
+                  <div className="absolute left-0 top-8 w-56 border rounded shadow-2xl py-1.5 z-50" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }}>
                     {m.items.map((it, idx) => it.divider ? (
                       <div key={idx} className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
                     ) : (
-                      <button key={idx} onClick={() => { setOpenMenu(null); it.fn?.(); }} className="w-full px-2.5 py-1 text-left flex items-center gap-2 text-[11px] hover:bg-sky-500/20">
-                        <span className="w-3 text-center" style={{ color: 'var(--accent)' }}>{it.checked ? '✓' : ''}</span>
+                      <button key={idx} onClick={() => { setOpenMenu(null); it.fn?.(); }} className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-[13px] hover:bg-sky-500/20">
+                        <span className="w-3.5 text-center" style={{ color: 'var(--accent)' }}>{it.checked ? '✓' : ''}</span>
                         <span>{it.text}</span>
                       </button>
                     ))}
@@ -1413,13 +1641,13 @@ export const AppConsole: React.FC = () => {
               const onU = () => { window.removeEventListener('mousemove', onM); window.removeEventListener('mouseup', onU); };
               window.addEventListener('mousemove', onM); window.addEventListener('mouseup', onU);
             }}
-            className="app-no-drag absolute top-[6px] h-[48px] px-3 rounded border flex items-center gap-3 cursor-grab active:cursor-grabbing"
+            className="app-no-drag absolute top-[11px] h-[50px] px-3 rounded border flex items-center gap-3 cursor-grab active:cursor-grabbing"
             style={{ left: cdLeft, background: 'var(--bg-input)', borderColor: cdColors.border }}>
             <div className="w-11 h-7 rounded-sm bg-black border overflow-hidden shrink-0" style={{ borderColor: 'var(--border-strong)' }}>
               <canvas ref={miniThumbRef} width={44} height={28} className="w-full h-full" />
             </div>
             <div className="w-[96px] min-w-0">
-              <div className="text-[11px] font-semibold truncate">{playState === 'stopped' ? '未播放...' : (activeCue?.name || '未播放...')}</div>
+              <div className="text-[11px] font-semibold truncate">{playState === 'stopped' ? '未播放...' : (activeCue?.name || activeCue?.title || '未播放...')}</div>
               <div className="text-[10px] mono" style={{ color: 'var(--text-muted)' }}>{activeCue?.title || 'Cue 01'}</div>
             </div>
             <div className="h-7 w-px" style={{ background: 'var(--border-subtle)' }} />
@@ -1438,7 +1666,7 @@ export const AppConsole: React.FC = () => {
             <button onMouseDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); setCdPopoverOpen((o) => !o); }} className="w-5 h-5 rounded pro-btn flex items-center justify-center text-[10px]">⚙</button>
 
             {cdPopoverOpen && (
-              <div onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()} className="absolute right-0 top-[52px] w-64 border rounded shadow-2xl p-3 z-50 space-y-2 text-xs" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }}>
+              <div onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()} className="absolute right-0 top-[54px] w-64 border rounded shadow-2xl p-3 z-50 space-y-2 text-xs" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }}>
                 <div className="grid grid-cols-2 gap-1.5">
                   <label className="flex items-center justify-between px-2 py-1 border rounded" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span>正常</span><input type="color" value={cdColors.normal} onChange={(e) => setCdColors((p) => ({ ...p, normal: e.target.value }))} className="w-5 h-4 bg-transparent border-0" /></label>
                   <label className="flex items-center justify-between px-2 py-1 border rounded" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span>提醒</span><input type="color" value={cdColors.warn} onChange={(e) => setCdColors((p) => ({ ...p, warn: e.target.value }))} className="w-5 h-4 bg-transparent border-0" /></label>
@@ -1455,26 +1683,26 @@ export const AppConsole: React.FC = () => {
         </div>
 
         {/* Right Controls + Native Frameless Window Controls */}
-        <div className="flex flex-col justify-between h-full py-1.5 items-end shrink-0 z-10 app-no-drag">
+        <div className="flex flex-col justify-between h-full py-2 items-end shrink-0 z-10 app-no-drag">
           <div className="flex items-center gap-1.5">
-            <button onClick={() => setHotkeyArmed((a) => !a)} className="px-2 py-0.5 text-[11px] pro-btn flex items-center gap-1">
+            <button onClick={() => setHotkeyArmed((a) => !a)} className="px-2.5 py-1 text-[11px] pro-btn flex items-center gap-1">
               <span className="w-1.5 h-1.5 rounded-full" style={{ background: hotkeyArmed ? 'var(--ok)' : 'var(--text-muted)' }} />
               <span>{hotkeyArmed ? '单键触发: 开' : '单键触发: 关'}</span>
             </button>
-            <button onClick={() => setShowLock((l) => !l)} className="px-2.5 py-0.5 text-[11px] pro-btn" style={showLock ? { borderColor: 'var(--warn)', color: 'var(--warn)' } : undefined}>
+            <button onClick={() => setShowLock((l) => !l)} className="px-2.5 py-1 text-[11px] pro-btn" style={showLock ? { borderColor: 'var(--warn)', color: 'var(--warn)' } : undefined}>
               {showLock ? '演出已锁' : '演出锁'}
             </button>
             {platform !== 'darwin' && (
-              <button onClick={() => setModal('backup')} className="px-2.5 py-0.5 text-[11px] pro-btn flex items-center gap-1.5">
+              <button onClick={() => setModal('backup')} className="px-2.5 py-1 text-[11px] pro-btn flex items-center gap-1.5">
                 <span className="w-1.5 h-1.5 rounded-full" style={{ background: backupRole === 'off' ? 'var(--text-muted)' : 'var(--ok)' }} />
                 <span>主备联机</span>
               </button>
             )}
             {platform !== 'darwin' && (
               <div className="flex items-center gap-1 pl-2 ml-1 border-l" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
-                <button onClick={() => window.svpApi?.winMinimize()} className="w-6 h-5 flex items-center justify-center rounded hover:bg-white/10">—</button>
-                <button onClick={() => window.svpApi?.winMaximize()} className="w-6 h-5 flex items-center justify-center rounded hover:bg-white/10">□</button>
-                <button onClick={() => window.svpApi?.winClose()} className="w-6 h-5 flex items-center justify-center rounded hover:bg-rose-600/80 hover:text-white">✕</button>
+                <button onClick={() => window.svpApi?.winMinimize()} className="w-7 h-6 flex items-center justify-center rounded hover:bg-white/10">—</button>
+                <button onClick={() => window.svpApi?.winMaximize()} className="w-7 h-6 flex items-center justify-center rounded hover:bg-white/10">□</button>
+                <button onClick={() => setQuitModalOpen(true)} className="w-7 h-6 flex items-center justify-center rounded hover:bg-rose-600/80 hover:text-white">✕</button>
               </div>
             )}
           </div>
@@ -1497,20 +1725,34 @@ export const AppConsole: React.FC = () => {
       {/* RESIZABLE 4-PANEL WORKSPACE */}
       <div className="flex-1 flex min-h-0 overflow-hidden p-1" style={{ background: 'var(--bg-app)' }}>
 
-        {/* LEFT: MEDIA LIBRARY (STYLE E) */}
-        <aside style={{ width: layout.leftW, background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }} className="shrink-0 rounded border flex flex-col min-h-0 overflow-hidden">
-          <div className="h-8 px-2.5 border-b flex items-center justify-between" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
-            <span className="text-[11px] font-semibold px-2 h-full flex items-center panel-tab-active">媒体库</span>
+        {/* LEFT: MEDIA LIBRARY (STYLE E, OS DRAG-DROP FILES & FOLDERS) */}
+        <aside
+          onDragOver={(e) => {
+            if (e.dataTransfer.types.includes('Files')) {
+              e.preventDefault();
+              setMediaDragOver(true);
+            }
+          }}
+          onDragLeave={() => setMediaDragOver(false)}
+          onDrop={(e) => handleDropFilesToMedia(e)}
+          style={{ width: layout.leftW, background: 'var(--bg-panel)', borderColor: mediaDragOver ? 'var(--accent)' : 'var(--border-subtle)' }}
+          className="shrink-0 rounded border flex flex-col min-h-0 overflow-hidden transition-colors">
+          <div className="h-8 px-2 border-b flex items-center justify-between gap-1" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
+            <span className="text-[11px] font-semibold px-1.5 h-full flex items-center panel-tab-active shrink-0">媒体库</span>
             <div className="flex items-center gap-1">
               <button onClick={() => {
                 const unused = userMedia.filter((m) => !usedMediaIds.has(m.id));
                 setSelectedMediaIds(new Set(unused.map((m) => m.id)));
                 showToastMsg(unused.length ? `已选中 ${unused.length} 个未使用素材` : '所有素材均已使用');
-              }} className="text-[10px] px-1.5 py-0.5 pro-btn">选未使用</button>
-              <button onClick={() => {
-                const n = window.prompt('新建文件夹：', `分组 ${mediaFolders.length + 1}`);
-                if (n?.trim()) setMediaFolders((p) => [...p, { id: `f_${Date.now()}`, name: n.trim(), open: true }]);
-              }} className="text-[10px] px-1.5 py-0.5 pro-btn">+ 文件夹</button>
+              }} className="text-[10px] px-1.5 py-0.5 pro-btn">未使用</button>
+              <button onClick={() => setInputModal({
+                title: '新建文件夹',
+                value: `分组 ${mediaFolders.length + 1}`,
+                onConfirm: (val) => {
+                  if (val.trim()) setMediaFolders((p) => [...p, { id: `f_${Date.now()}`, name: val.trim(), open: true }]);
+                }
+              })} className="text-[10px] px-1.5 py-0.5 pro-btn">+ 建夹</button>
+              <button onClick={() => handleImportFolder()} className="text-[10px] px-1.5 py-0.5 pro-btn">+ 导夹</button>
               <button onClick={() => handleImportMedia()} className="text-[10px] px-1.5 py-0.5 pro-btn">+ 导入</button>
             </div>
           </div>
@@ -1526,41 +1768,100 @@ export const AppConsole: React.FC = () => {
             </div>
           </div>
           <div className="flex-1 overflow-y-auto p-2 space-y-2" onContextMenu={(e) => { e.preventDefault(); setCtxMenu({ kind: 'mediaBlank', x: e.clientX, y: e.clientY }); }}>
+            {/* Root-level imported media (not inside any folder) */}
+            {(() => {
+              const rootItems = userMedia.filter((m) => !m.folderId && (mediaFilter === 'all' || m.type === mediaFilter) && (!mediaSearch || m.name.toLowerCase().includes(mediaSearch.toLowerCase())));
+              if (!rootItems.length) return null;
+              return (
+                <div className="space-y-1.5">
+                  {rootItems.map((m) => {
+                    const isPvw = preview.mode === 'media' && preview.mediaId === m.id;
+                    return (
+                      <div key={m.id} id={`media_card_${m.id}`} draggable
+                        onDragStart={(e) => e.dataTransfer.setData('text/svp-media-id', m.id)}
+                        onClick={(e) => {
+                          if (e.ctrlKey || e.metaKey) setSelectedMediaIds((prev) => { const n = new Set(prev); if (n.has(m.id)) n.delete(m.id); else n.add(m.id); return n; });
+                          else setSelectedMediaIds(new Set([m.id]));
+                          setSelectedMediaId(m.id);
+                        }}
+                        onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setSelectedMediaId(m.id); setSelectedMediaIds(new Set([m.id])); setCtxMenu({ kind: 'media', id: m.id, x: e.clientX, y: e.clientY }); }}
+                        className={`media-card ${selectedMediaIds.has(m.id) ? 'selected' : ''} ${flashMediaId === m.id ? 'flash-locate' : ''}`}>
+                        <div className="w-12 h-8 rounded shrink-0 flex items-center justify-center border" style={{ background: m.type === 'audio' ? 'linear-gradient(135deg,#b45309,#1c1408)' : `linear-gradient(135deg,${m.colorA || '#0284c7'},${m.colorB || '#0f172a'})`, borderColor: 'rgba(255,255,255,0.14)' }}>
+                          {m.codec && <span className="mono text-[8px] font-bold px-1 rounded bg-black/55 text-white/90">{m.codec}</span>}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-[11px] font-medium truncate">{m.name}</span>
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setPreview((p) => (p.mode === 'media' && p.mediaId === m.id ? { ...p, mode: 'idle', mediaId: '' } : { ...p, mode: 'media', mediaId: m.id, layerIdx: -1, cueIdx: -1 }));
+                              }}
+                              className="text-[11px] px-1 rounded hover:bg-white/10 shrink-0"
+                              style={{ color: isPvw ? 'var(--accent)' : 'var(--text-muted)' }}
+                              title="预监此素材">👁</button>
+                          </div>
+                          <div className="mono text-[9px] flex justify-between mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                            <span>{m.res}</span><span>{m.duration > 0 ? fmtMS(m.duration) : '静帧'}</span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
+
+            {/* User-created / imported folders (empty on new project) */}
             {mediaFolders.map((fl) => {
               const items = userMedia.filter((m) => m.folderId === fl.id && (mediaFilter === 'all' || m.type === mediaFilter) && (!mediaSearch || m.name.toLowerCase().includes(mediaSearch.toLowerCase())));
               return (
-                <div key={fl.id} className="space-y-1.5">
+                <div key={fl.id} className="space-y-1.5"
+                  onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); e.stopPropagation(); } }}
+                  onDrop={(e) => handleDropFilesToMedia(e, fl.id)}>
                   <div
                     onClick={() => setMediaFolders((p) => p.map((x) => (x.id === fl.id ? { ...x, open: !x.open } : x)))}
                     onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setCtxMenu({ kind: 'folder', id: fl.id, x: e.clientX, y: e.clientY }); }}
                     className="px-2 py-1 rounded flex items-center justify-between cursor-pointer hover:bg-white/5 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                    <span>{fl.open ? '▾' : '▸'} {fl.name}</span>
-                    <span className="mono text-[10px]" style={{ color: 'var(--text-muted)' }}>{items.length}</span>
+                    <span className="truncate">{fl.open ? '▾' : '▸'} {fl.name}</span>
+                    <span className="mono text-[10px] shrink-0" style={{ color: 'var(--text-muted)' }}>{items.length}</span>
                   </div>
                   {fl.open && (
                     <div className="space-y-1.5 pl-1">
-                      {items.map((m) => (
-                        <div key={m.id} id={`media_card_${m.id}`} draggable
-                          onDragStart={(e) => e.dataTransfer.setData('text/svp-media-id', m.id)}
-                          onClick={(e) => {
-                            if (e.ctrlKey || e.metaKey) setSelectedMediaIds((prev) => { const n = new Set(prev); if (n.has(m.id)) n.delete(m.id); else n.add(m.id); return n; });
-                            else setSelectedMediaIds(new Set([m.id]));
-                            setSelectedMediaId(m.id);
-                            if (!preview.locked) setPreview((p) => ({ ...p, mode: 'media', mediaId: m.id, layerIdx: -1, cueIdx: -1 }));
-                          }}
-                          onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setSelectedMediaId(m.id); setSelectedMediaIds(new Set([m.id])); setCtxMenu({ kind: 'media', id: m.id, x: e.clientX, y: e.clientY }); }}
-                          className={`media-card ${selectedMediaIds.has(m.id) ? 'selected' : ''} ${flashMediaId === m.id ? 'flash-locate' : ''}`}>
-                          <div className="w-12 h-8 rounded shrink-0 flex items-center justify-center border" style={{ background: m.type === 'audio' ? 'linear-gradient(135deg,#b45309,#1c1408)' : `linear-gradient(135deg,${m.colorA || '#0284c7'},${m.colorB || '#0f172a'})`, borderColor: 'rgba(255,255,255,0.14)' }}>
-                            {m.codec && <span className="mono text-[8px] font-bold px-1 rounded bg-black/55 text-white/90">{m.codec}</span>}
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <div className="text-[11px] font-medium truncate">{m.name}</div>
-                            <div className="mono text-[9px] flex justify-between mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                              <span>{m.res}</span><span>{m.duration > 0 ? fmtMS(m.duration) : '静帧'}</span>
+                      {items.map((m) => {
+                        const isPvw = preview.mode === 'media' && preview.mediaId === m.id;
+                        return (
+                          <div key={m.id} id={`media_card_${m.id}`} draggable
+                            onDragStart={(e) => e.dataTransfer.setData('text/svp-media-id', m.id)}
+                            onClick={(e) => {
+                              if (e.ctrlKey || e.metaKey) setSelectedMediaIds((prev) => { const n = new Set(prev); if (n.has(m.id)) n.delete(m.id); else n.add(m.id); return n; });
+                              else setSelectedMediaIds(new Set([m.id]));
+                              setSelectedMediaId(m.id);
+                            }}
+                            onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setSelectedMediaId(m.id); setSelectedMediaIds(new Set([m.id])); setCtxMenu({ kind: 'media', id: m.id, x: e.clientX, y: e.clientY }); }}
+                            className={`media-card ${selectedMediaIds.has(m.id) ? 'selected' : ''} ${flashMediaId === m.id ? 'flash-locate' : ''}`}>
+                            <div className="w-12 h-8 rounded shrink-0 flex items-center justify-center border" style={{ background: m.type === 'audio' ? 'linear-gradient(135deg,#b45309,#1c1408)' : `linear-gradient(135deg,${m.colorA || '#0284c7'},${m.colorB || '#0f172a'})`, borderColor: 'rgba(255,255,255,0.14)' }}>
+                              {m.codec && <span className="mono text-[8px] font-bold px-1 rounded bg-black/55 text-white/90">{m.codec}</span>}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="text-[11px] font-medium truncate">{m.name}</span>
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setPreview((p) => (p.mode === 'media' && p.mediaId === m.id ? { ...p, mode: 'idle', mediaId: '' } : { ...p, mode: 'media', mediaId: m.id, layerIdx: -1, cueIdx: -1 }));
+                                  }}
+                                  className="text-[11px] px-1 rounded hover:bg-white/10 shrink-0"
+                                  style={{ color: isPvw ? 'var(--accent)' : 'var(--text-muted)' }}
+                                  title="预监此素材">👁</button>
+                              </div>
+                              <div className="mono text-[9px] flex justify-between mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                                <span>{m.res}</span><span>{m.duration > 0 ? fmtMS(m.duration) : '静帧'}</span>
+                              </div>
                             </div>
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -1568,7 +1869,7 @@ export const AppConsole: React.FC = () => {
             })}
 
             {/* Built-in Test Media (ZERO '测试图' badge!) */}
-            <div className="space-y-1.5 pt-1 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+            <div className={`space-y-1.5 ${(mediaFolders.length > 0 || userMedia.length > 0) ? 'pt-1 border-t' : ''}`} style={{ borderColor: 'var(--border-subtle)' }}>
               <div onClick={() => setTestOpen((o) => !o)} className="px-2 py-1 rounded flex items-center justify-between cursor-pointer hover:bg-white/5 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
                 <span>{testOpen ? '▾' : '▸'} 内置测试素材</span>
                 <span className="mono text-[10px]" style={{ color: 'var(--text-muted)' }}>{testMedia.length}</span>
@@ -1584,20 +1885,30 @@ export const AppConsole: React.FC = () => {
                     else if (m.pattern === 'radar') bg = 'radial-gradient(circle, rgba(34,211,238,0.45) 0%, #07090d 72%)';
                     else if (m.pattern === 'breathe') bg = `linear-gradient(135deg, ${(m.params?.colors || ['#0ea5e9', '#6366f1', '#ec4899']).join(', ')})`;
                     else if (m.pattern === 'audio') bg = 'linear-gradient(135deg,#b45309,#1c1408)';
+                    const isPvw = preview.mode === 'media' && preview.mediaId === m.id;
                     return (
                       <div key={m.id} id={`media_card_${m.id}`} draggable
                         onDragStart={(e) => e.dataTransfer.setData('text/svp-media-id', m.id)}
                         onClick={() => {
                           setSelectedMediaId(m.id); setSelectedMediaIds(new Set([m.id]));
                           setInspectorTarget('testmedia');
-                          if (!preview.locked) setPreview((p) => ({ ...p, mode: 'media', mediaId: m.id, layerIdx: -1, cueIdx: -1 }));
                         }}
                         className={`media-card ${selectedMediaId === m.id ? 'selected' : ''}`}>
                         <div className="w-12 h-8 rounded shrink-0 flex items-center justify-center border" style={{ background: bg, borderColor: 'rgba(255,255,255,0.14)' }}>
                           {m.pattern === 'screenid' && <span className="mono text-[10px] font-bold text-white">{String(m.params?.screenNum ?? 1).padStart(2, '0')}</span>}
                         </div>
                         <div className="min-w-0 flex-1">
-                          <div className="text-[11px] font-medium truncate">{m.name}</div>
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-[11px] font-medium truncate">{m.name}</span>
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setPreview((p) => (p.mode === 'media' && p.mediaId === m.id ? { ...p, mode: 'idle', mediaId: '' } : { ...p, mode: 'media', mediaId: m.id, layerIdx: -1, cueIdx: -1 }));
+                              }}
+                              className="text-[11px] px-1 rounded hover:bg-white/10 shrink-0"
+                              style={{ color: isPvw ? 'var(--accent)' : 'var(--text-muted)' }}
+                              title="预监此素材">👁</button>
+                          </div>
                           <div className="mono text-[9px] flex justify-between mt-0.5" style={{ color: 'var(--text-muted)' }}>
                             <span>{m.res}</span><span>{m.duration > 0 ? fmtMS(m.duration) : '静帧'}</span>
                           </div>
@@ -1677,18 +1988,50 @@ export const AppConsole: React.FC = () => {
 
           {/* RUN SHOW MATRIX */}
           <section style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }} className="flex-1 min-h-[180px] rounded border flex flex-col overflow-hidden">
-            <div className="h-8 px-2.5 border-b flex items-center gap-1" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
+            <div className="h-8 px-2.5 border-b flex items-center gap-1 overflow-x-auto" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
               {pages.map((p, i) => (
-                <button key={p.id} onClick={() => setActivePageIdx(i)} className="px-2.5 py-0.5 rounded text-[11px] font-semibold"
-                  style={i === activePageIdx ? { background: 'var(--accent-solid)', color: '#fff' } : { color: 'var(--text-secondary)' }}>
-                  {p.name}
-                </button>
+                <div key={p.id} className="flex items-center rounded overflow-hidden shrink-0"
+                  style={i === safePageIdx ? { background: 'var(--accent-solid)', color: '#fff' } : { color: 'var(--text-secondary)' }}>
+                  <button
+                    onClick={() => {
+                      if (i === safePageIdx) return;
+                      pauseAllMediaPools(true);
+                      setPlayState('stopped');
+                      setActivePageIdx(i);
+                      setActiveCueIdx(0);
+                      setSelectedCueIdx(0);
+                      setPreview({ mode: 'idle', cueIdx: -1, layerIdx: -1, mediaId: '', locked: false, playing: true });
+                    }}
+                    className="px-2.5 py-0.5 text-[11px] font-semibold">
+                    {p.name}
+                  </button>
+                  {pages.length > 1 && (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        pauseAllMediaPools(true);
+                        setPlayState('stopped');
+                        setPages((prev) => prev.filter((_, idx) => idx !== i));
+                        setActivePageIdx((cur) => (cur >= i ? Math.max(0, cur - 1) : cur));
+                        setActiveCueIdx(0);
+                        setSelectedCueIdx(0);
+                        showToastMsg(`已删除页面 ${p.name}`);
+                      }}
+                      className="pr-1.5 pl-0.5 py-0.5 text-[10px] hover:text-rose-300"
+                      title="删除页面">×</button>
+                  )}
+                </div>
               ))}
               <button onClick={() => {
                 const n = pages.length + 1;
-                setPages((p) => [...p, { id: `p_${Date.now()}`, name: `Run Show ${String(n).padStart(2, '0')}` }]);
+                pauseAllMediaPools(true);
+                setPlayState('stopped');
+                setPages((prev) => [...prev, createInitialPage(n)]);
                 setActivePageIdx(pages.length);
-              }} className="px-2 py-0.5 text-[11px] hover:text-white" style={{ color: 'var(--text-muted)' }}>+ 页面</button>
+                setActiveCueIdx(0);
+                setSelectedCueIdx(0);
+                setPreview({ mode: 'idle', cueIdx: -1, layerIdx: -1, mediaId: '', locked: false, playing: true });
+              }} className="px-2 py-0.5 text-[11px] hover:text-white shrink-0" style={{ color: 'var(--text-muted)' }}>+ 页面</button>
             </div>
 
             <div className="flex-1 overflow-auto p-2">
@@ -1708,9 +2051,10 @@ export const AppConsole: React.FC = () => {
                         const isAct = cIdx === activeCueIdx;
                         const isSel = inspectorTarget === 'cue' && selectedCueIdx === cIdx;
                         const isLive = isAct && playState === 'playing';
+                        const isPvwCue = preview.mode === 'cue' && preview.cueIdx === cIdx;
                         return (
                           <th key={cue.id}
-                            onClick={() => { setInspectorTarget('cue'); setSelectedCueIdx(cIdx); if (!preview.locked) setPreview((p) => ({ ...p, mode: 'cue', cueIdx: cIdx })); }}
+                            onClick={() => { setInspectorTarget('cue'); setSelectedCueIdx(cIdx); }}
                             onDoubleClick={() => triggerCue(cIdx)}
                             onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setSelectedCueIdx(cIdx); setInspectorTarget('cue'); setCtxMenu({ kind: 'cue', cIdx, x: e.clientX, y: e.clientY }); }}
                             className="w-[152px] min-w-[152px] max-w-[152px] rounded p-2 text-left align-top cursor-pointer border"
@@ -1718,12 +2062,24 @@ export const AppConsole: React.FC = () => {
                             <div className="h-[3px] w-full rounded-full mb-1.5" style={{ background: cue.color }} />
                             <div className="flex items-center justify-between gap-1">
                               <span className="text-[11px] font-bold truncate">{cue.title}</span>
-                              {cue.hotkey && <span className="mono text-[9px] px-1 rounded border" style={{ borderColor: 'var(--border-strong)', color: 'var(--text-secondary)' }}>{cue.hotkey}</span>}
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setPreview((p) => (p.mode === 'cue' && p.cueIdx === cIdx ? { ...p, mode: 'idle', cueIdx: -1 } : { ...p, mode: 'cue', cueIdx: cIdx, layerIdx: -1, mediaId: '' }));
+                                  }}
+                                  className="px-1 rounded hover:bg-white/10 text-[11px]"
+                                  style={{ color: isPvwCue ? 'var(--accent)' : 'var(--text-muted)' }}
+                                  title="预监整组 Cue">👁</button>
+                                {cue.hotkey && <span className="mono text-[9px] px-1 rounded border" style={{ borderColor: 'var(--border-strong)', color: 'var(--text-secondary)' }}>{cue.hotkey}</span>}
+                              </div>
                             </div>
-                            <div className="flex items-center justify-between gap-1 mt-0.5">
-                              <span className="text-[10px] truncate" style={{ color: 'var(--text-secondary)' }}>{cue.name}</span>
-                              {cue.ltcEnabled && <span className="mono text-[8px] px-1 rounded shrink-0" style={{ background: 'rgba(34,197,94,0.16)', color: 'var(--ok)' }}>TC</span>}
-                            </div>
+                            {(cue.name || cue.ltcEnabled) && (
+                              <div className="flex items-center justify-between gap-1 mt-0.5 min-h-[14px]">
+                                <span className="text-[10px] truncate" style={{ color: 'var(--text-secondary)' }}>{cue.name}</span>
+                                {cue.ltcEnabled && <span className="mono text-[8px] px-1 rounded shrink-0" style={{ background: 'rgba(34,197,94,0.16)', color: 'var(--ok)' }}>TC</span>}
+                              </div>
+                            )}
                             <div className="grid grid-cols-3 gap-1 mt-2" onClick={(e) => e.stopPropagation()}>
                               <button onClick={() => triggerCue(cIdx)} className="cue-act-btn text-[11px] font-bold" style={{ color: isLive ? '#22c55e' : '#3898ec' }}>{isLive ? '⏸' : '▶'}</button>
                               <button onClick={() => stopCue(cIdx)} className="cue-act-btn text-[10px] font-bold text-rose-400">■</button>
@@ -1765,21 +2121,53 @@ export const AppConsole: React.FC = () => {
                               const media = cell ? findMedia(cell.mediaId) : null;
                               const isSelC = inspectorTarget === 'cell' && selectedCell.layerIdx === lIdx && selectedCell.cueIdx === cIdx;
                               const isActC = cIdx === activeCueIdx && !!media && playState !== 'stopped';
+                              const isPvwCell = preview.mode === 'media' && preview.layerIdx === lIdx && preview.cueIdx === cIdx;
                               return (
                                 <td key={cue.id}
+                                  draggable={!!cell}
+                                  onDragStart={(e) => {
+                                    if (!cell) return;
+                                    e.dataTransfer.setData('text/svp-cell', JSON.stringify({ lIdx, cIdx }));
+                                  }}
                                   onDragOver={(e) => e.preventDefault()}
                                   onDrop={(e) => {
                                     e.preventDefault();
+                                    // 1) Move cell to another cell
+                                    const cellRaw = e.dataTransfer.getData('text/svp-cell');
+                                    if (cellRaw) {
+                                      try {
+                                        const src = JSON.parse(cellRaw) as { lIdx: number; cIdx: number };
+                                        if (src.lIdx === lIdx && src.cIdx === cIdx) return;
+                                        if (isCellPlaying(src.lIdx, src.cIdx)) {
+                                          showToastMsg('播放中的单元格不支持移动位置');
+                                          return;
+                                        }
+                                        const srcK = cellKey(src.lIdx, src.cIdx);
+                                        const dstK = cellKey(lIdx, cIdx);
+                                        if (!srcK || !dstK) return;
+                                        setCells((prev) => {
+                                          const srcCell = prev[srcK];
+                                          if (!srcCell) return prev;
+                                          const next = { ...prev };
+                                          delete next[srcK];
+                                          next[dstK] = srcCell;
+                                          return next;
+                                        });
+                                        setSelectedCell({ layerIdx: lIdx, cueIdx: cIdx });
+                                        setInspectorTarget('cell');
+                                      } catch { /* ignore */ }
+                                      return;
+                                    }
+                                    // 2) Drag from Media Library (supports live hot-replace even while playing!)
                                     const mid = e.dataTransfer.getData('text/svp-media-id');
                                     const m = findMedia(mid);
                                     if (!m) return;
                                     const k = cellKey(lIdx, cIdx);
-                                    setCells((prev) => ({ ...prev, [k]: createCellData(m, cues[0]?.id || 'c1') }));
+                                    setCells((prev) => ({ ...prev, [k]: createCellData(m, cues[0]?.id || '') }));
                                     setSelectedCell({ layerIdx: lIdx, cueIdx: cIdx }); setInspectorTarget('cell');
                                   }}
                                   onClick={() => {
                                     setInspectorTarget('cell'); setSelectedCell({ layerIdx: lIdx, cueIdx: cIdx }); setSelectedLayerIdx(lIdx);
-                                    if (!preview.locked) setPreview((p) => ({ ...p, mode: 'media', layerIdx: lIdx, cueIdx: cIdx, mediaId: cell?.mediaId || '' }));
                                   }}
                                   onDoubleClick={() => triggerCue(cIdx)}
                                   onContextMenu={(e) => {
@@ -1791,9 +2179,21 @@ export const AppConsole: React.FC = () => {
                                   style={{ background: isSelC ? 'var(--accent-soft)' : 'var(--bg-input)', borderColor: isSelC ? 'var(--accent)' : isActC ? 'var(--ok)' : 'var(--border-subtle)' }}>
                                   {media && cell && (
                                     <div className="h-full flex flex-col justify-between">
-                                      <div className="flex items-center gap-1.5">
-                                        <span className="w-1.5 h-3.5 rounded-sm shrink-0" style={{ background: media.colorA || media.params?.color || 'var(--accent)' }} />
-                                        <span className="text-[11px] font-medium truncate">{media.name}</span>
+                                      <div className="flex items-center justify-between gap-1">
+                                        <div className="flex items-center gap-1.5 min-w-0">
+                                          <span className="w-1.5 h-3.5 rounded-sm shrink-0" style={{ background: media.colorA || media.params?.color || 'var(--accent)' }} />
+                                          <span className="text-[11px] font-medium truncate">{media.name}</span>
+                                        </div>
+                                        <button
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setPreview((p) => (p.mode === 'media' && p.layerIdx === lIdx && p.cueIdx === cIdx
+                                              ? { ...p, mode: 'idle', mediaId: '', layerIdx: -1, cueIdx: -1 }
+                                              : { ...p, mode: 'media', layerIdx: lIdx, cueIdx: cIdx, mediaId: cell.mediaId }));
+                                          }}
+                                          className="px-0.5 rounded hover:bg-white/10 text-[10px] shrink-0"
+                                          style={{ color: isPvwCell ? 'var(--accent)' : 'var(--text-muted)' }}
+                                          title="预监此单元格">👁</button>
                                       </div>
                                       <div className="flex items-center justify-between mono text-[10px]">
                                         <span className="text-[9px]" style={{ color: 'var(--text-muted)' }}>{media.codec}</span>
@@ -1853,15 +2253,15 @@ export const AppConsole: React.FC = () => {
                 <div className="h-8 px-2.5 border-b flex items-center justify-between gap-1.5" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className="text-[11px] font-semibold px-1.5 h-full flex items-center panel-tab-active">预监</span>
-                    <span className="mono text-[9px] px-1.5 py-0.5 rounded shrink-0" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>
-                      {preview.mode === 'cue' ? '整组 Cue' : '单媒体'}
+                    <span className="mono text-[9px] px-1.5 py-0.5 rounded shrink-0" style={{ background: preview.mode === 'idle' ? 'var(--bg-surface)' : 'var(--accent-soft)', color: preview.mode === 'idle' ? 'var(--text-muted)' : 'var(--accent)' }}>
+                      {preview.mode === 'idle' ? '待机' : preview.mode === 'cue' ? '整组 Cue' : '单媒体'}
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
                     <span className="text-[11px]" style={{ color: 'var(--text-muted)' }} title="预监静音">🔇</span>
-                    <button onClick={() => setPreview((p) => ({ ...p, locked: !p.locked }))} className="px-1.5 py-0.5 text-[10px] pro-btn" style={preview.locked ? { color: 'var(--warn)' } : undefined}>
-                      {preview.locked ? '已锁定' : '跟随'}
-                    </button>
+                    {preview.mode !== 'idle' && (
+                      <button onClick={() => setPreview((p) => ({ ...p, mode: 'idle', mediaId: '', cueIdx: -1, layerIdx: -1 }))} className="px-1.5 py-0.5 text-[10px] pro-btn">停止预监</button>
+                    )}
                     <button onClick={() => setPanels((p) => ({ ...p, preview: false }))} className="w-5 h-5 flex items-center justify-center rounded hover:bg-white/10 text-[10px]" style={{ color: 'var(--text-muted)' }}>✕</button>
                   </div>
                 </div>
@@ -2185,8 +2585,25 @@ export const AppConsole: React.FC = () => {
           {ctxMenu.kind === 'folder' && ctxMenu.id && (
             <>
               <button onClick={() => { handleImportMedia(ctxMenu.id); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">导入素材到此文件夹</button>
-              <button onClick={() => { const fl = mediaFolders.find((f) => f.id === ctxMenu.id); const n = window.prompt('重命名文件夹：', fl?.name || ''); if (n?.trim()) setMediaFolders((p) => p.map((x) => (x.id === ctxMenu.id ? { ...x, name: n.trim() } : x))); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">重命名文件夹</button>
-              <button onClick={() => { if (mediaFolders.length > 1) setMediaFolders((p) => p.filter((x) => x.id !== ctxMenu.id)); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left text-rose-400 hover:bg-rose-500/20">删除文件夹</button>
+              <button onClick={() => {
+                const fl = mediaFolders.find((f) => f.id === ctxMenu.id);
+                const fid = ctxMenu.id!;
+                setInputModal({
+                  title: '重命名文件夹',
+                  value: fl?.name || '',
+                  onConfirm: (val) => {
+                    if (val.trim()) setMediaFolders((p) => p.map((x) => (x.id === fid ? { ...x, name: val.trim() } : x)));
+                  }
+                });
+                setCtxMenu(null);
+              }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">重命名文件夹</button>
+              <button onClick={() => {
+                const fid = ctxMenu.id!;
+                setMediaFolders((p) => p.filter((x) => x.id !== fid));
+                setUserMedia((p) => p.filter((m) => m.folderId !== fid));
+                setCtxMenu(null);
+                showToastMsg('已删除文件夹');
+              }} className="w-full px-3 py-1.5 text-left text-rose-400 hover:bg-rose-500/20">删除文件夹</button>
             </>
           )}
           {ctxMenu.kind === 'media' && ctxMenu.id && (() => {
@@ -2196,7 +2613,17 @@ export const AppConsole: React.FC = () => {
               <>
                 <button onClick={() => { setPreview((p) => ({ ...p, mode: 'media', mediaId: m.id, layerIdx: -1, cueIdx: -1 })); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">在预监中打开</button>
                 <button onClick={() => { window.svpApi?.revealInFolder(m.path); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">定位到磁盘路径</button>
-                <button onClick={() => { const n = window.prompt('重命名素材：', m.name); if (n?.trim()) setUserMedia((p) => p.map((x) => (x.id === m.id ? { ...x, name: n.trim() } : x))); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">重命名素材</button>
+                <button onClick={() => {
+                  const mid = m.id;
+                  setInputModal({
+                    title: '重命名素材',
+                    value: m.name,
+                    onConfirm: (val) => {
+                      if (val.trim()) setUserMedia((p) => p.map((x) => (x.id === mid ? { ...x, name: val.trim() } : x)));
+                    }
+                  });
+                  setCtxMenu(null);
+                }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">重命名素材</button>
                 <button onClick={() => { handleReplaceMedia(m.id); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">替换源文件…</button>
                 <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
                 <button onClick={() => { setUserMedia((p) => p.filter((x) => x.id !== m.id)); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left text-rose-400 hover:bg-rose-500/20">删除素材</button>
@@ -2206,7 +2633,17 @@ export const AppConsole: React.FC = () => {
           {ctxMenu.kind === 'mediaBlank' && (
             <>
               <button onClick={() => { handleImportMedia(); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">导入媒体文件</button>
-              <button onClick={() => { const n = window.prompt('新建文件夹：', `分组 ${mediaFolders.length + 1}`); if (n?.trim()) setMediaFolders((p) => [...p, { id: `f_${Date.now()}`, name: n.trim(), open: true }]); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">新建文件夹</button>
+              <button onClick={() => { handleImportFolder(); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">导入文件夹</button>
+              <button onClick={() => {
+                setInputModal({
+                  title: '新建文件夹',
+                  value: `分组 ${mediaFolders.length + 1}`,
+                  onConfirm: (val) => {
+                    if (val.trim()) setMediaFolders((p) => [...p, { id: `f_${Date.now()}`, name: val.trim(), open: true }]);
+                  }
+                });
+                setCtxMenu(null);
+              }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">新建文件夹</button>
             </>
           )}
           {ctxMenu.kind === 'cue' && ctxMenu.cIdx !== undefined && (
@@ -2250,6 +2687,50 @@ export const AppConsole: React.FC = () => {
               <button onClick={() => { setLayers((p) => p.map((l, i) => (i === ctxMenu.lIdx ? { ...l, locked: !l.locked } : l))); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">锁定/解锁图层</button>
             </>
           )}
+        </div>
+      )}
+
+      {/* CUSTOM IN-APP INPUT DIALOG (Replaces window.prompt for Electron) */}
+      {inputModal && (
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4" onClick={() => setInputModal(null)}>
+          <div className="w-full max-w-sm border rounded shadow-2xl p-4 space-y-3" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }} onClick={(e) => e.stopPropagation()}>
+            <div className="flex justify-between text-xs font-semibold">
+              <span>{inputModal.title}</span>
+              <button onClick={() => setInputModal(null)}>✕</button>
+            </div>
+            <input
+              autoFocus
+              value={inputModal.value}
+              onChange={(e) => setInputModal((p) => (p ? { ...p, value: e.target.value } : null))}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') { inputModal.onConfirm(inputModal.value); setInputModal(null); }
+                else if (e.key === 'Escape') setInputModal(null);
+              }}
+              className="w-full pro-input text-xs py-1.5"
+            />
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setInputModal(null)} className="px-3 py-1 text-xs pro-btn">取消</button>
+              <button onClick={() => { inputModal.onConfirm(inputModal.value); setInputModal(null); }} className="px-3 py-1 text-xs rounded text-white font-medium" style={{ background: 'var(--accent-solid)' }}>确定</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CLOSE APP CONFIRMATION MODAL (保存 / 退出 / 取消) */}
+      {quitModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4" onClick={() => setQuitModalOpen(false)}>
+          <div className="w-full max-w-sm border rounded shadow-2xl p-5 space-y-4" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }} onClick={(e) => e.stopPropagation()}>
+            <div className="text-sm font-semibold">退出 Stage Visual Player</div>
+            <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>是否先保存当前演出工程再退出软件？</div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button onClick={() => setQuitModalOpen(false)} className="px-3.5 py-1.5 text-xs pro-btn">取消</button>
+              <button onClick={() => { pauseAllMediaPools(true); window.svpApi?.confirmQuit(); }} className="px-3.5 py-1.5 text-xs rounded bg-rose-600 hover:bg-rose-500 text-white font-medium">直接退出</button>
+              <button onClick={async () => {
+                const saved = await handleSaveProject(false);
+                if (saved) { pauseAllMediaPools(true); window.svpApi?.confirmQuit(); }
+              }} className="px-3.5 py-1.5 text-xs rounded text-white font-medium" style={{ background: 'var(--accent-solid)' }}>保存并退出</button>
+            </div>
+          </div>
         </div>
       )}
 
