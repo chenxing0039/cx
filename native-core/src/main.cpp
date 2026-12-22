@@ -381,7 +381,7 @@ int main() {
 
         ImVec4 bg = isSel ? ImVec4(0.14f, 0.24f, 0.38f, 1.0f) : ImVec4(0.11f, 0.12f, 0.145f, 1.0f);
         ImGui::PushStyleColor(ImGuiCol_ChildBg, bg);
-        ImGui::BeginChild("##LCard", ImVec2(-1, 86), true);
+        ImGui::BeginChild("##LCard", ImVec2(-1, 96), true);
 
         if (ImGui::Selectable(l->params.name.c_str(), isSel, 0, ImVec2(95, 22))) {
           app.selectedLayer = i;

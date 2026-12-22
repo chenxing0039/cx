@@ -263,7 +263,7 @@ void LayerPlayer::updateAndRenderToFbo() {
     mFbo.h = fboH_;
     mFbo.internal_format = GL_RGBA8;
 
-    int flipY = 0; // Standard OpenGL bottom-up texture
+    int flipY = 1; // Flip Y for OpenGL bottom-up FBO texture so 0 deg is upright & non-mirrored
     int blockTarget = 0; // Never block UI/output render loop
     mpv_render_param paramsArr[] = {
       { MPV_RENDER_PARAM_OPENGL_FBO, &mFbo },
