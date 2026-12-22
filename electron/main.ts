@@ -288,16 +288,21 @@ app.whenReady().then(() => {
   loadNativeEngine();
   startNativeEngineProcess();
 
-  // Register custom svp-media:// protocol with full HTTP Range streaming support
-  if (typeof protocol.handle === 'function') {
-    protocol.handle('svp-media', (request) => {
+  // Register custom svp-media:// protocol with full HTTP Range streaming support (Electron 25+ & Electron 22 fallback)
+  const protoAny = protocol as unknown as {
+    handle?: (scheme: string, handler: (req: { url: string; headers?: unknown }) => unknown) => void;
+    registerFileProtocol: typeof protocol.registerFileProtocol;
+  };
+  const netAny = net as unknown as { fetch?: (url: string, init?: { headers?: unknown }) => unknown };
+  if (typeof protoAny.handle === 'function' && typeof netAny.fetch === 'function') {
+    protoAny.handle('svp-media', (request: { url: string; headers?: unknown }) => {
       const filePath = decodeURIComponent(request.url.replace(/^svp-media:\/\//, ''));
-      return net.fetch(pathToFileURL(filePath).href, {
+      return netAny.fetch!(pathToFileURL(filePath).href, {
         headers: request.headers
       });
     });
   } else {
-    protocol.registerFileProtocol('svp-media', (request, callback) => {
+    protoAny.registerFileProtocol('svp-media', (request, callback) => {
       const filePath = decodeURIComponent(request.url.replace(/^svp-media:\/\//, ''));
       callback({ path: filePath });
     });

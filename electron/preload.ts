@@ -1,4 +1,5 @@
-import { contextBridge, ipcRenderer, webUtils } from 'electron';
+import * as electron from 'electron';
+const { contextBridge, ipcRenderer } = electron;
 
 const svpApi = {
   getEnv: () => ipcRenderer.invoke('svp:get-env'),
@@ -8,8 +9,9 @@ const svpApi = {
   prepareProMedia: (payload: { filePath: string; hasAlpha: boolean }) => ipcRenderer.invoke('svp:prepare-pro-media', payload),
   getPathForFile: (file: File) => {
     try {
-      if (webUtils && typeof webUtils.getPathForFile === 'function') {
-        return webUtils.getPathForFile(file);
+      const wu = (electron as unknown as { webUtils?: { getPathForFile?: (f: File) => string } }).webUtils;
+      if (wu && typeof wu.getPathForFile === 'function') {
+        return wu.getPathForFile(file);
       }
     } catch { /* ignore */ }
     return (file as File & { path?: string }).path || '';
