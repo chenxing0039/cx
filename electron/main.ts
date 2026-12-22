@@ -405,7 +405,7 @@ ipcMain.handle('svp:prepare-pro-media', async (_e, payload: { filePath: string; 
   }
   try {
     const st = fs.statSync(payload.filePath);
-    const hash = crypto.createHash('md5').update(`${payload.filePath}|${st.size}|${st.mtimeMs}|${payload.hasAlpha}`).digest('hex');
+    const hash = crypto.createHash('md5').update(`v2|${payload.filePath}|${st.size}|${st.mtimeMs}|${payload.hasAlpha}`).digest('hex');
     const cacheDir = path.join(app.getPath('userData'), 'decode-cache');
     fs.mkdirSync(cacheDir, { recursive: true });
     const outExt = payload.hasAlpha ? '.webm' : '.mp4';
@@ -414,8 +414,8 @@ ipcMain.handle('svp:prepare-pro-media', async (_e, payload: { filePath: string; 
 
     if (!fs.existsSync(outFile)) {
       const args = payload.hasAlpha
-        ? ['-y', '-i', payload.filePath, '-c:v', 'libvpx-vp9', '-pix_fmt', 'yuva420p', '-deadline', 'realtime', '-cpu-used', '6', '-crf', '24', '-b:v', '0', '-c:a', 'libopus', outFile]
-        : ['-y', '-i', payload.filePath, '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '18', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-c:a', 'aac', '-b:a', '192k', outFile];
+        ? ['-y', '-i', payload.filePath, '-c:v', 'libvpx-vp9', '-pix_fmt', 'yuva420p', '-g', '30', '-keyint_min', '30', '-deadline', 'realtime', '-cpu-used', '6', '-crf', '24', '-b:v', '0', '-c:a', 'libopus', outFile]
+        : ['-y', '-i', payload.filePath, '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '30', '-keyint_min', '30', '-crf', '18', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-c:a', 'aac', '-b:a', '192k', outFile];
       await new Promise<void>((resolve, reject) => {
         execFile(ffmpeg, args, { windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (err) => {
           if (err) reject(err);

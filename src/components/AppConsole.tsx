@@ -93,6 +93,35 @@ const NumericInput: React.FC<{
   );
 };
 
+// Top-level ParamRow (NEVER defined inside render!) so <input type="range"> drags smoothly at 60fps
+const ParamRow: React.FC<{
+  label: string;
+  val: number;
+  min: number;
+  max: number;
+  step?: number;
+  unit?: string;
+  defVal?: number;
+  onChange: (v: number) => void;
+}> = ({ label, val, min, max, step = 1, unit = '%', defVal = 0, onChange }) => (
+  <div className="flex items-center gap-1.5">
+    <span className="w-12 text-[11px] shrink-0 truncate" style={{ color: 'var(--text-secondary)' }}>{label}</span>
+    <input
+      type="range"
+      min={min}
+      max={max}
+      step={step}
+      value={val}
+      onChange={(e) => onChange(Number(e.target.value))}
+      onWheel={(e) => { e.preventDefault(); onChange(Math.max(min, Math.min(max, Math.round((val + (e.deltaY < 0 ? step : -step)) * 100) / 100))); }}
+      className="pro-slider flex-1"
+    />
+    <NumericInput value={val} min={min} max={max} step={step} className="pro-num w-14" onCommit={onChange} />
+    <span className="text-[10px] w-3" style={{ color: 'var(--text-muted)' }}>{unit}</span>
+    <button onClick={() => onChange(defVal)} className="w-5 h-5 pro-btn text-[10px] flex items-center justify-center shrink-0">↺</button>
+  </div>
+);
+
 const SCALE_MODES: Array<{ id: ScaleMode; label: string }> = [
   { id: 'fit', label: '自适应' },
   { id: 'fill', label: '等比裁切' },
@@ -407,7 +436,9 @@ export const AppConsole: React.FC = () => {
     return () => window.clearInterval(id);
   }, [autosaveMin, projectName, screens, layers, pages, cues, cells, mediaFolders, userMedia]);
 
-  const buildOutputPayload = () => {
+  const [, setStatusTick] = useState(0);
+
+  const buildOutputPayload = (forceSeek = false) => {
     const st = stateRef.current;
     const activeCue = st.cues[st.activeCueIdx];
     const tr = transitionRef.current;
@@ -418,28 +449,37 @@ export const AppConsole: React.FC = () => {
       allMedia: st.allMedia,
       activeCueId: activeCue?.id || '',
       isPlaying: st.playState === 'playing',
+      playState: st.playState,
       hold: st.hold,
       blackout: st.blackout,
       masterBrightness: st.masterBrightness,
       masterVolume: st.masterVolume,
       mediaTimes: getActiveMediaTimes(),
+      forceSeek,
       transition: tr ? { fromCueId: tr.fromCueId, toCueId: tr.toCueId, startEpochMs: tr.startEpochMs, durationMs: tr.durationMs } : null
     };
   };
 
-  // Sync outputs immediately on any state change AND every 60ms while active for frame-locked sync
+  // Sync outputs immediately on any state change AND every 250ms while active (gentle phase lock without seek storms)
   useEffect(() => {
     if (!outputsActive) return;
-    window.svpApi?.syncOutputs(buildOutputPayload());
+    window.svpApi?.syncOutputs(buildOutputPayload(false));
   }, [outputsActive, screens, layers, cells, allMedia, cues, activeCueIdx, playState, hold, blackout, masterBrightness, masterVolume]);
 
   useEffect(() => {
     if (!outputsActive) return;
     const id = window.setInterval(() => {
-      window.svpApi?.syncOutputs(buildOutputPayload());
-    }, 60);
+      window.svpApi?.syncOutputs(buildOutputPayload(false));
+    }, 250);
     return () => window.clearInterval(id);
   }, [outputsActive]);
+
+  // Keep Playback Status sliders smoothly updated while playing
+  useEffect(() => {
+    if (rightTab !== 'status' || playState !== 'playing') return;
+    const id = window.setInterval(() => setStatusTick((t) => (t + 1) % 10000), 250);
+    return () => window.clearInterval(id);
+  }, [rightTab, playState]);
 
   // Helper getters
   const cellKey = (lIdx: number, cIdx: number) => {
@@ -1493,22 +1533,6 @@ export const AppConsole: React.FC = () => {
   };
 
   // ==================== HELPERS FOR INSPECTOR RENDERING ====================
-  const ParamRow = ({ label, val, min, max, step = 1, unit = '%', defVal = 0, onChange }: {
-    label: string; val: number; min: number; max: number; step?: number; unit?: string; defVal?: number; onChange: (v: number) => void;
-  }) => (
-    <div className="flex items-center gap-1.5">
-      <span className="w-12 text-[11px] shrink-0 truncate" style={{ color: 'var(--text-secondary)' }}>{label}</span>
-      <input type="range" min={min} max={max} step={step} value={val} onChange={(e) => onChange(Number(e.target.value))}
-        onWheel={(e) => { e.preventDefault(); onChange(Math.max(min, Math.min(max, Math.round((val + (e.deltaY < 0 ? step : -step)) * 100) / 100))); }}
-        className="pro-slider flex-1" />
-      <input type="number" min={min} max={max} step={step} value={val} onChange={(e) => onChange(Math.max(min, Math.min(max, Number(e.target.value))))}
-        onWheel={(e) => { e.preventDefault(); onChange(Math.max(min, Math.min(max, Math.round((val + (e.deltaY < 0 ? step : -step)) * 100) / 100))); }}
-        className="pro-num w-14" />
-      <span className="text-[10px] w-3" style={{ color: 'var(--text-muted)' }}>{unit}</span>
-      <button onClick={() => onChange(defVal)} className="w-5 h-5 pro-btn text-[10px] flex items-center justify-center shrink-0">↺</button>
-    </div>
-  );
-
   const renderColorSection = (c: ColorAdjust, setC: (next: ColorAdjust) => void) => (
     <div className="space-y-1.5">
       <ParamRow label="亮度" val={c.brightness} min={0} max={200} defVal={100} onChange={(v) => setC({ ...c, brightness: v })} />
@@ -1762,29 +1786,29 @@ export const AppConsole: React.FC = () => {
   return (
     <div className="flex flex-col h-screen w-screen overflow-hidden" onClick={() => { setOpenMenu(null); setCdPopoverOpen(false); setCtxMenu(null); }}>
 
-      {/* UNIFIED SINGLE FRAMELESS TOP BAR (ENLARGED MENU BAR) */}
-      <header className={`h-[72px] shrink-0 border-b px-3.5 flex items-center justify-between relative z-30 app-drag ${platform === 'darwin' ? 'pl-20' : ''}`} style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
+      {/* UNIFIED SINGLE FRAMELESS TOP BAR (LARGE MENU BAR) */}
+      <header className={`h-[80px] shrink-0 border-b px-4 flex items-center justify-between relative z-30 app-drag ${platform === 'darwin' ? 'pl-20' : ''}`} style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
         <div className="flex flex-col justify-between h-full py-2 shrink-0 z-10 app-no-drag">
           <div className="flex items-center gap-2.5">
-            <img src={logoImg} alt="SVP" className="w-6 h-6 rounded object-contain" />
-            <span className="text-[15px] font-semibold tracking-wide" style={{ color: 'var(--text-primary)' }}>Stage Visual Player</span>
+            <img src={logoImg} alt="SVP" className="w-7 h-7 rounded object-contain" />
+            <span className="text-[16px] font-bold tracking-wide" style={{ color: 'var(--text-primary)' }}>Stage Visual Player</span>
           </div>
-          <nav className="flex items-center gap-1 relative">
+          <nav className="flex items-center gap-1.5 relative">
             {menus.map((m) => (
               <div key={m.label} className="relative">
                 <button
                   onClick={(e) => { e.stopPropagation(); setOpenMenu(openMenu === m.label ? null : m.label); }}
                   onMouseEnter={() => { if (openMenu && openMenu !== m.label) setOpenMenu(m.label); }}
-                  className="px-3 py-1 rounded text-[13px] font-medium transition-colors"
+                  className="px-3.5 py-1.5 rounded text-[14px] font-medium transition-colors"
                   style={openMenu === m.label ? { background: 'var(--bg-surface-hover)', color: '#fff' } : { color: 'var(--text-secondary)' }}>
                   {m.label}
                 </button>
                 {openMenu === m.label && (
-                  <div className="absolute left-0 top-8 w-56 border rounded shadow-2xl py-1.5 z-50" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }}>
+                  <div className="absolute left-0 top-9 w-60 border rounded shadow-2xl py-1.5 z-50" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }}>
                     {m.items.map((it, idx) => it.divider ? (
                       <div key={idx} className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
                     ) : (
-                      <button key={idx} onClick={() => { setOpenMenu(null); it.fn?.(); }} className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-[13px] hover:bg-sky-500/20">
+                      <button key={idx} onClick={() => { setOpenMenu(null); it.fn?.(); }} className="w-full px-3.5 py-2 text-left flex items-center gap-2 text-[14px] hover:bg-sky-500/20">
                         <span className="w-3.5 text-center" style={{ color: 'var(--accent)' }}>{it.checked ? '✓' : ''}</span>
                         <span>{it.text}</span>
                       </button>
@@ -2089,14 +2113,14 @@ export const AppConsole: React.FC = () => {
         {/* CENTER: STAGE PREVIEW (PURE 2D) + RUN SHOW */}
         <main id="centerColumn" className="flex-1 flex flex-col min-w-[360px] min-h-0">
           <section style={{ height: `${layout.stagePct}%`, background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }} className="min-h-[180px] rounded border flex flex-col overflow-hidden shrink-0">
-            <div className="h-8 px-2.5 border-b flex items-center justify-between gap-2" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
-              <div className="flex items-center gap-2">
-                <span className="text-[11px] font-semibold px-2 h-full flex items-center panel-tab-active">舞台预览</span>
-                <div className="flex items-center border rounded p-0.5" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}>
-                  <button onClick={() => setStageMode('screen')} className="px-2.5 py-0.5 rounded-sm text-[11px] font-medium" style={stageMode === 'screen' ? { background: 'var(--warn)', color: '#000' } : { color: 'var(--text-secondary)' }}>屏幕</button>
-                  <button onClick={() => setStageMode('layer')} className="px-2.5 py-0.5 rounded-sm text-[11px] font-medium" style={stageMode === 'layer' ? { background: 'var(--accent-solid)', color: '#fff' } : { color: 'var(--text-secondary)' }}>Layer</button>
+            <div className="h-10 px-3 border-b flex items-center justify-between gap-3" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
+              <div className="flex items-center gap-3">
+                <span className="text-[13px] font-bold px-2.5 h-full flex items-center panel-tab-active">舞台预览</span>
+                <div className="flex items-center gap-2 border rounded p-1" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}>
+                  <button onClick={() => setStageMode('screen')} className="px-3.5 py-1 rounded text-[13px] font-semibold" style={stageMode === 'screen' ? { background: 'var(--warn)', color: '#000' } : { color: 'var(--text-secondary)' }}>屏幕</button>
+                  <button onClick={() => setStageMode('layer')} className="px-3.5 py-1 rounded text-[13px] font-semibold" style={stageMode === 'layer' ? { background: 'var(--accent-solid)', color: '#fff' } : { color: 'var(--text-secondary)' }}>Layer</button>
                 </div>
-                <button onClick={addScreen} className="px-2 py-0.5 text-[11px] pro-btn">+ 屏幕</button>
+                <button onClick={addScreen} className="px-3 py-1 text-[13px] font-semibold pro-btn">+ 屏幕</button>
               </div>
               <div className="flex items-center gap-2">
                 {stageMode === 'screen' && (
@@ -2796,7 +2820,7 @@ export const AppConsole: React.FC = () => {
                     activeLayers.forEach(({ i }) => seekLayerReal(i, targetSec));
                     setCues((p) => p.map((c, idx) => (idx === activeCueIdx ? { ...c, elapsed: targetSec } : c)));
                     setLayers((p) => p.map((l) => ({ ...l, elapsed: targetSec })));
-                    if (outputsActive) window.setTimeout(() => window.svpApi?.syncOutputs(buildOutputPayload()), 15);
+                    if (outputsActive) window.setTimeout(() => window.svpApi?.syncOutputs(buildOutputPayload(true)), 20);
                   };
                   return (
                     <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
@@ -2812,18 +2836,20 @@ export const AppConsole: React.FC = () => {
                       </div>
                       {activeLayers.map(({ l, i, cell }) => {
                         const m = cell ? findMedia(cell.mediaId) : null;
-                        const maxDur = Math.max(1, m?.duration || activeCue.duration || 60);
+                        const realInfo = m?.mediaUrl ? getMediaPlaybackInfo(m.mediaUrl) : null;
+                        const maxDur = Math.max(1, realInfo?.duration || m?.duration || activeCue.duration || 60);
+                        const curPos = Math.min(maxDur, realInfo ? realInfo.currentTime : l.elapsed);
                         return (
                           <div key={l.id} className="p-2 rounded border space-y-1" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
-                            <div className="flex justify-between text-[11px] gap-2"><span className="truncate">{l.name} · {m?.name}</span><span className="mono">{fmtMS(l.elapsed)} / {fmtMS(maxDur)}</span></div>
-                            <input type="range" min={0} max={maxDur} step={0.1} value={Math.min(maxDur, l.elapsed)} onChange={(e) => {
+                            <div className="flex justify-between text-[11px] gap-2"><span className="truncate">{l.name} · {m?.name}</span><span className="mono">{fmtMS(curPos)} / {fmtMS(maxDur)}</span></div>
+                            <input type="range" min={0} max={maxDur} step={0.1} value={curPos} onChange={(e) => {
                               const v = Number(e.target.value);
                               if (playbackSync) {
                                 seekAllActiveReal(v);
                               } else {
                                 seekLayerReal(i, v);
                                 setLayers((p) => p.map((x, idx) => (idx === i ? { ...x, elapsed: v } : x)));
-                                if (outputsActive) window.setTimeout(() => window.svpApi?.syncOutputs(buildOutputPayload()), 15);
+                                if (outputsActive) window.setTimeout(() => window.svpApi?.syncOutputs(buildOutputPayload(true)), 20);
                               }
                             }} className="pro-slider w-full" />
                           </div>
@@ -2837,12 +2863,6 @@ export const AppConsole: React.FC = () => {
           </aside>
         )}
       </div>
-
-      {/* CLEAN BOTTOM BAR */}
-      <footer className="h-5 shrink-0 border-t px-3 flex items-center justify-end gap-4 text-[10px] mono" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
-        <span>EXT TC {extTc}</span>
-        <span>60.0 fps</span>
-      </footer>
 
       {/* CONTEXT MENUS */}
       {ctxMenu && (

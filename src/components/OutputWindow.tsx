@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { CellConfig, LayerConfig, MediaItem, ScreenConfig } from '../types/svp';
-import { pauseAllMediaPools, renderScreenToCanvas } from '../engine/stageRenderer';
+import { pauseAllMediaPools, renderScreenToCanvas, syncVideoPoolTimes } from '../engine/stageRenderer';
 
 interface OutputPayload {
   screens: ScreenConfig[];
@@ -9,11 +9,13 @@ interface OutputPayload {
   activeCueId: string;
   allMedia: MediaItem[];
   isPlaying: boolean;
+  playState?: 'playing' | 'paused' | 'stopped';
   hold: boolean;
   blackout: boolean;
   masterBrightness: number;
   masterVolume: number;
   mediaTimes?: Record<string, number>;
+  forceSeek?: boolean;
   transition?: { fromCueId: string; toCueId: string; startEpochMs: number; durationMs: number } | null;
 }
 
@@ -23,7 +25,12 @@ export const OutputWindow: React.FC<{ screenId: string }> = ({ screenId }) => {
 
   useEffect(() => {
     const unsub = window.svpApi?.onOutputState((data) => {
-      stateRef.current = data as OutputPayload;
+      const payload = data as OutputPayload;
+      stateRef.current = payload;
+      // Only sync video timestamps when a fresh IPC packet arrives — NEVER 60 times/sec in rAF!
+      if (payload.mediaTimes && payload.playState !== 'stopped') {
+        syncVideoPoolTimes(payload.mediaTimes, payload.hold, !!payload.forceSeek);
+      }
     });
     let raf = 0;
     const startTs = performance.now();
@@ -44,12 +51,12 @@ export const OutputWindow: React.FC<{ screenId: string }> = ({ screenId }) => {
           ctx.imageSmoothingQuality = 'high';
           renderScreenToCanvas(ctx, screen, st.layers, st.cells, st.activeCueId, st.allMedia, w, h, {
             playing: st.isPlaying,
+            playState: st.playState,
             hold: st.hold,
             blackout: st.blackout,
             masterBrightness: st.masterBrightness,
             masterVolume: st.masterVolume,
             ts,
-            mediaTimes: st.mediaTimes,
             phaseSec: (ts - startTs) / 1000,
             transition: st.transition
           });

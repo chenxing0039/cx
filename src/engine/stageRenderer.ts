@@ -62,6 +62,9 @@ export function getRealStereoDb(): { dbL: number; dbR: number; hasSignal: boolea
   };
 }
 
+const lastSeekAt = new Map<string, number>();
+const rateOverrides = new Map<string, number>();
+
 export function getMediaElement(
   media: MediaItem,
   playing: boolean,
@@ -96,13 +99,18 @@ export function getMediaElement(
     const isSilent = silentPreview || forceMutedOutput;
     vid.muted = isSilent ? true : muted;
     vid.volume = isSilent ? 0 : Math.max(0, Math.min(1, volume));
-    vid.playbackRate = speed || 1;
+    const baseSpeed = speed || 1;
+    const override = forceMutedOutput ? rateOverrides.get(key) : undefined;
+    const targetRate = override ? baseSpeed * override : baseSpeed;
+    if (Math.abs(vid.playbackRate - targetRate) > 0.005) {
+      vid.playbackRate = targetRate;
+    }
     if (playing && vid.paused) {
       if (!isSilent && audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
       vid.play().catch(() => {});
     }
     if (!playing && !vid.paused) vid.pause();
-    return vid.readyState >= 2 ? vid : null;
+    return (vid.readyState >= 2 || (vid.videoWidth > 0 && vid.readyState >= 1)) ? vid : null;
   }
   if (media.type === 'audio' && !silentPreview && !forceMutedOutput) {
     let aud = audioPool.get(media.mediaUrl);
@@ -130,13 +138,13 @@ export function pauseAllMediaPools(resetTime = false) {
   videoPool.forEach((v, k) => {
     if (k.startsWith('pvw::')) return;
     if (!v.paused) v.pause();
-    if (resetTime) {
+    if (resetTime && !v.seeking && v.currentTime > 0.01) {
       try { v.currentTime = 0; } catch { /* ignore */ }
     }
   });
   audioPool.forEach((a) => {
     if (!a.paused) a.pause();
-    if (resetTime) {
+    if (resetTime && a.currentTime > 0.01) {
       try { a.currentTime = 0; } catch { /* ignore */ }
     }
   });
@@ -154,15 +162,16 @@ export function syncActiveMediaUrls(activeUrls: Set<string>, resetUnused = true)
     if (k.startsWith('pvw::')) return;
     if (!activeUrls.has(k)) {
       if (!v.paused) v.pause();
-      if (resetUnused) {
+      if (resetUnused && !v.seeking && v.currentTime > 0.01) {
         try { v.currentTime = 0; } catch { /* ignore */ }
       }
+      rateOverrides.delete(k);
     }
   });
   audioPool.forEach((a, k) => {
     if (!activeUrls.has(k)) {
       if (!a.paused) a.pause();
-      if (resetUnused) {
+      if (resetUnused && a.currentTime > 0.01) {
         try { a.currentTime = 0; } catch { /* ignore */ }
       }
     }
@@ -202,19 +211,23 @@ export function seekMediaUrl(mediaUrl: string | undefined, timeSec: number) {
   }
 }
 
-export function syncVideoPoolTimes(times?: Record<string, number>, hold = false) {
+export function syncVideoPoolTimes(times?: Record<string, number>, hold = false, forceSeek = false) {
   if (!times || hold) return;
+  const now = performance.now();
   Object.entries(times).forEach(([url, targetSec]) => {
     const vid = videoPool.get(url);
-    if (!vid || vid.readyState < 1) return;
+    if (!vid || vid.readyState < 1 || vid.seeking) return;
     const drift = targetSec - vid.currentTime;
-    if (Math.abs(drift) > 0.14) {
+    const absDrift = Math.abs(drift);
+    const lastSeek = lastSeekAt.get(url) || 0;
+    if ((forceSeek && absDrift > 0.08) || (absDrift > 0.45 && now - lastSeek > 900)) {
+      lastSeekAt.set(url, now);
+      rateOverrides.delete(url);
       try { vid.currentTime = targetSec; } catch { /* ignore */ }
-      vid.playbackRate = 1;
-    } else if (Math.abs(drift) > 0.03) {
-      vid.playbackRate = drift > 0 ? 1.04 : 0.96;
-    } else if (vid.playbackRate !== 1) {
-      vid.playbackRate = 1;
+    } else if (absDrift > 0.06) {
+      rateOverrides.set(url, drift > 0 ? 1.04 : 0.96);
+    } else {
+      rateOverrides.delete(url);
     }
   });
 }
@@ -494,32 +507,33 @@ export function renderScreenToCanvas(
   outH: number,
   opts: {
     playing: boolean;
+    playState?: 'playing' | 'paused' | 'stopped';
     hold: boolean;
     blackout: boolean;
     masterBrightness: number;
     masterVolume: number;
     ts: number;
-    mediaTimes?: Record<string, number>;
     phaseSec?: number;
     transition?: { fromCueId: string; toCueId: string; startEpochMs: number; durationMs: number } | null;
   }
 ) {
+  const effectivePlayState = opts.playState ?? (opts.playing ? 'playing' : 'stopped');
+
   // HOLD: freeze the current frame on the extended output screen without clearing or advancing video!
   if (opts.hold && !opts.blackout) {
     pauseAllMediaPools(false);
     return;
   }
 
-  ctx.save();
-  ctx.globalCompositeOperation = 'source-over';
-  ctx.globalAlpha = 1;
-  ctx.filter = 'none';
-  ctx.clearRect(0, 0, outW, outH);
-  ctx.fillStyle = '#000000';
-  ctx.fillRect(0, 0, outW, outH);
-  ctx.restore();
-
-  if (opts.blackout) {
+  if (opts.blackout || effectivePlayState === 'stopped') {
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.filter = 'none';
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, outW, outH);
+    ctx.restore();
+    if (effectivePlayState === 'stopped') pauseAllMediaPools(true);
     return;
   }
 
@@ -534,7 +548,7 @@ export function renderScreenToCanvas(
     }
   }
 
-  // Keep active URLs alive (including fromCue during crossfade!)
+  // Keep active URLs alive for BOTH 'playing' AND 'paused' (so paused video NEVER resets or blacks out!)
   const activeUrls = new Set<string>();
   const collectUrls = (cid: string) => {
     layers.forEach((layer) => {
@@ -544,12 +558,25 @@ export function renderScreenToCanvas(
       if (media?.mediaUrl) activeUrls.add(media.mediaUrl);
     });
   };
-  if (opts.playing) {
-    collectUrls(activeCueId);
-    if (fadeFromCueId) collectUrls(fadeFromCueId);
-  }
-  syncActiveMediaUrls(activeUrls, !opts.playing);
-  if (opts.mediaTimes) syncVideoPoolTimes(opts.mediaTimes, opts.hold);
+  collectUrls(activeCueId);
+  if (fadeFromCueId) collectUrls(fadeFromCueId);
+  syncActiveMediaUrls(activeUrls, effectivePlayState === 'playing');
+
+  // If any active video is mid-seek with no frame ready yet, keep the previous frame on canvas instead of flashing black!
+  let anyMidSeekNotReady = false;
+  activeUrls.forEach((u) => {
+    const v = videoPool.get(u);
+    if (v && v.seeking && v.readyState < 2) anyMidSeekNotReady = true;
+  });
+  if (anyMidSeekNotReady) return;
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+  ctx.filter = 'none';
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(0, 0, outW, outH);
+  ctx.restore();
 
   const scaleX = outW / Math.max(1, screen.w);
   const scaleY = outH / Math.max(1, screen.h);
@@ -572,6 +599,7 @@ export function renderScreenToCanvas(
       ctx.translate(-lw / 2, -lh / 2);
       renderLayerContent(ctx, layer, cell, media, lw, lh, {
         ...opts,
+        playing: effectivePlayState === 'playing',
         alphaMul,
         phaseSec: opts.phaseSec ?? (opts.ts / 1000),
         forceMutedOutput: true

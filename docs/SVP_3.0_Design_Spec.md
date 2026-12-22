@@ -268,3 +268,20 @@
 
 
 
+
+## 20. Windows 实机测试第三轮深度修复（扩展输出稳定性、HAP 快速拖动、滑块丝滑拖动、UI 排版精修）
+
+针对 Windows 实机第三轮测试反馈，定位并彻底修复以下核心问题：
+
+1. **根治扩展输出约 2 秒闪黑与暂停即黑屏**（核心痛点）：
+   - **2 秒闪黑根因**：`OutputWindow` 此前在 60fps `requestAnimationFrame` 渲染循环中每帧都用旧 IPC 快照调用 `syncVideoPoolTimes`，导致持续高频写入 `vid.currentTime`，使视频长期处于 `seeking=true` 且 `readyState < 2`，`getMediaElement` 返回空并清黑画布。现已将 `syncVideoPoolTimes` 移出 60fps 渲染循环，仅在收到主控端 IPC 同步包时执行；新增 `vid.seeking` 保护、900ms 硬跳冷却（偏差超过 0.45s 才硬跳，否则通过 `rateOverrides` 以 1.04×/0.96× 平滑微调锁相）以及 `seeking` 期间保留上一帧不黑屏。
+   - **暂停黑屏根因**：此前 `renderScreenToCanvas` 仅传布尔值 `playing`，暂停时误当作停止并清空激活媒体池。现已改为显式传递 `playState: 'playing' | 'paused' | 'stopped'`，暂停时保持媒体池存活并定格当前帧画面，只有真正停止或切换到空 Cue 时才黑场。
+2. **修复 HAP / DXV3 播放状态进度条无法拖动**：
+   - `svp:prepare-pro-media` 解码缓存增加 `-g 30 -keyint_min 30`（每 1 秒强制关键帧）并升级缓存键前缀为 `v2|`，让 HAP / DXV3 播放时支持瞬时精准拖拽；
+   - 播放状态面板新增 250ms 实时刷新周期，直接读取真实 `<video>` 的 `currentTime / duration`，拖动总进度条或单图层进度条时携带 `forceSeek: true` 立即同步到扩展输出屏幕。
+3. **修复属性面板滑块只能点按、无法丝滑拖动**：
+   - 将 `ParamRow` 从 `AppConsole` 渲染体内部提升为顶层独立组件，彻底消除拖动 `<input type="range">` 时每像素触发组件卸载/重建导致拖拽中断的问题，实现全参数 60fps 丝滑拖动。
+4. **移除底部无意义状态提示并放大菜单与预览栏**：
+   - 删除主界面底部 `EXT TC ... 60.0 fps` 无意义状态栏；
+   - 放大顶部菜单栏（高度 80px、Logo 28px、标题 16px、菜单文字 14px 及更宽裕下拉项）；
+   - 放大舞台预览顶栏文字（13px 加粗）并加大「屏幕」与「Layer」按钮组之间的间距，不再拥挤。
