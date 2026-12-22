@@ -179,12 +179,42 @@ export function getActiveMediaTimes(): Record<string, number> {
   return times;
 }
 
-export function syncVideoPoolTimes(times?: Record<string, number>) {
-  if (!times) return;
+export function getMediaPlaybackInfo(mediaUrl?: string): { currentTime: number; duration: number } | null {
+  if (!mediaUrl) return null;
+  const el = videoPool.get(mediaUrl) || audioPool.get(mediaUrl);
+  if (!el || Number.isNaN(el.currentTime)) return null;
+  return {
+    currentTime: el.currentTime,
+    duration: Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0
+  };
+}
+
+export function seekMediaUrl(mediaUrl: string | undefined, timeSec: number) {
+  if (!mediaUrl) return;
+  const t = Math.max(0, timeSec);
+  const vid = videoPool.get(mediaUrl);
+  if (vid && vid.readyState >= 1) {
+    try { vid.currentTime = Math.min(t, Number.isFinite(vid.duration) && vid.duration > 0 ? Math.max(0, vid.duration - 0.05) : t); } catch { /* ignore */ }
+  }
+  const aud = audioPool.get(mediaUrl);
+  if (aud && aud.readyState >= 1) {
+    try { aud.currentTime = Math.min(t, Number.isFinite(aud.duration) && aud.duration > 0 ? Math.max(0, aud.duration - 0.05) : t); } catch { /* ignore */ }
+  }
+}
+
+export function syncVideoPoolTimes(times?: Record<string, number>, hold = false) {
+  if (!times || hold) return;
   Object.entries(times).forEach(([url, targetSec]) => {
     const vid = videoPool.get(url);
-    if (vid && vid.readyState >= 1 && Math.abs(vid.currentTime - targetSec) > 0.35) {
+    if (!vid || vid.readyState < 1) return;
+    const drift = targetSec - vid.currentTime;
+    if (Math.abs(drift) > 0.14) {
       try { vid.currentTime = targetSec; } catch { /* ignore */ }
+      vid.playbackRate = 1;
+    } else if (Math.abs(drift) > 0.03) {
+      vid.playbackRate = drift > 0 ? 1.04 : 0.96;
+    } else if (vid.playbackRate !== 1) {
+      vid.playbackRate = 1;
     }
   });
 }
@@ -343,16 +373,16 @@ export function drawTestPattern(
     const n = cols.length;
     const speed = Math.max(0.05, p.speed || 0.35);
     const pos = (phaseSec * speed) % n;
-    const idxA = Math.floor(pos) % n, idxB = (idxA + 1) % n, idxC = (idxA + 2) % n;
+    const idxA = Math.floor(pos) % n, idxB = (idxA + 1) % n;
     const smoothT = 0.5 - 0.5 * Math.cos(Math.PI * (pos - Math.floor(pos)));
-    const cA = hexToRgb(cols[idxA]), cB = hexToRgb(cols[idxB]), cC = hexToRgb(cols[idxC]);
-    const breath = 1 - ((p.depth || 22) / 100) * (0.5 - 0.5 * Math.cos(phaseSec * speed * Math.PI * 2));
-    const mix = (u: { r: number; g: number; b: number }, v: { r: number; g: number; b: number }, t: number, b: number) =>
-      `rgb(${Math.round((u.r + (v.r - u.r) * t) * b)},${Math.round((u.g + (v.g - u.g) * t) * b)},${Math.round((u.b + (v.b - u.b) * t) * b)})`;
-    const rg = ctx.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.05, w * 0.5, h * 0.5, Math.hypot(w, h) * 0.65);
-    rg.addColorStop(0, mix(cA, cB, smoothT, Math.min(1.12, breath * 1.08)));
-    rg.addColorStop(1, mix(cB, cC, smoothT * 0.45, breath * 0.72));
-    ctx.fillStyle = rg; ctx.fillRect(0, 0, w, h);
+    const cA = hexToRgb(cols[idxA]), cB = hexToRgb(cols[idxB]);
+    const depthFrac = Math.max(0, Math.min(0.85, (p.depth || 22) / 100));
+    const breath = 1 - depthFrac * (0.5 - 0.5 * Math.cos(phaseSec * speed * Math.PI * 2));
+    const r = Math.max(0, Math.min(255, Math.round((cA.r + (cB.r - cA.r) * smoothT) * breath)));
+    const g = Math.max(0, Math.min(255, Math.round((cA.g + (cB.g - cA.g) * smoothT) * breath)));
+    const b = Math.max(0, Math.min(255, Math.round((cA.b + (cB.b - cA.b) * smoothT) * breath)));
+    ctx.fillStyle = `rgb(${r},${g},${b})`;
+    ctx.fillRect(0, 0, w, h);
   } else if (pattern === 'audio') {
     ctx.fillStyle = '#14110b'; ctx.fillRect(0, 0, w, h);
     ctx.strokeStyle = '#f59e0b'; ctx.lineWidth = 1.5;
@@ -415,7 +445,7 @@ export function renderLayerContent(
     media,
     opts.playing && !opts.hold,
     layer.muted || cell.muted,
-    (opts.masterVolume / 100) * (layer.volume / 100) * (cell.volume / 100),
+    (opts.masterVolume / 100) * (layer.volume / 100) * (cell.volume / 100) * alphaMul,
     cell.speed,
     opts.silentPreview,
     opts.forceMutedOutput
@@ -471,8 +501,15 @@ export function renderScreenToCanvas(
     ts: number;
     mediaTimes?: Record<string, number>;
     phaseSec?: number;
+    transition?: { fromCueId: string; toCueId: string; startEpochMs: number; durationMs: number } | null;
   }
 ) {
+  // HOLD: freeze the current frame on the extended output screen without clearing or advancing video!
+  if (opts.hold && !opts.blackout) {
+    pauseAllMediaPools(false);
+    return;
+  }
+
   ctx.save();
   ctx.globalCompositeOperation = 'source-over';
   ctx.globalAlpha = 1;
@@ -482,49 +519,76 @@ export function renderScreenToCanvas(
   ctx.fillRect(0, 0, outW, outH);
   ctx.restore();
 
-  // Pause & reset any videos not in the current active cue
+  if (opts.blackout) {
+    return;
+  }
+
+  // Compute crossfade progress if active
+  let fadeFromCueId: string | null = null;
+  let fadeP = 1;
+  if (opts.transition && opts.transition.durationMs > 0) {
+    const p = Math.max(0, Math.min(1, (Date.now() - opts.transition.startEpochMs) / opts.transition.durationMs));
+    if (p < 1) {
+      fadeFromCueId = opts.transition.fromCueId;
+      fadeP = p;
+    }
+  }
+
+  // Keep active URLs alive (including fromCue during crossfade!)
   const activeUrls = new Set<string>();
-  if (opts.playing) {
+  const collectUrls = (cid: string) => {
     layers.forEach((layer) => {
       if (layer.kind === 'audio' || !layer.visible) return;
-      const cell = cells[`${layer.id}_${activeCueId}`];
+      const cell = cells[`${layer.id}_${cid}`];
       const media = cell ? allMedia.find((m) => m.id === cell.mediaId) : null;
       if (media?.mediaUrl) activeUrls.add(media.mediaUrl);
     });
+  };
+  if (opts.playing) {
+    collectUrls(activeCueId);
+    if (fadeFromCueId) collectUrls(fadeFromCueId);
   }
   syncActiveMediaUrls(activeUrls, !opts.playing);
-  if (opts.mediaTimes) syncVideoPoolTimes(opts.mediaTimes);
+  if (opts.mediaTimes) syncVideoPoolTimes(opts.mediaTimes, opts.hold);
 
-  // Regardless of stage preview screen size, scale the screen's stage region to FILL the physical LED output!
   const scaleX = outW / Math.max(1, screen.w);
   const scaleY = outH / Math.max(1, screen.h);
+
+  const drawCueOnOutput = (cid: string, alphaMul: number) => {
+    for (let i = layers.length - 1; i >= 0; i--) {
+      const layer = layers[i];
+      if (layer.kind === 'audio' || !layer.visible) continue;
+      const cell = cells[`${layer.id}_${cid}`];
+      const media = cell ? allMedia.find((m) => m.id === cell.mediaId) || null : null;
+      if (!cell || !media) continue;
+      const lx = (layer.x - screen.x) * scaleX;
+      const ly = (layer.y - screen.y) * scaleY;
+      const lw = layer.w * scaleX;
+      const lh = layer.h * scaleY;
+
+      ctx.save();
+      ctx.translate(lx + lw / 2, ly + lh / 2);
+      ctx.rotate((layer.rotation * Math.PI) / 180);
+      ctx.translate(-lw / 2, -lh / 2);
+      renderLayerContent(ctx, layer, cell, media, lw, lh, {
+        ...opts,
+        alphaMul,
+        phaseSec: opts.phaseSec ?? (opts.ts / 1000),
+        forceMutedOutput: true
+      });
+      ctx.restore();
+    }
+  };
 
   ctx.save();
   const sGamma = Math.round(screen.color.brightness * ((screen.color.gamma || 2.2) / 2.2));
   ctx.filter = `brightness(${sGamma}%) contrast(${screen.color.contrast}%) saturate(${screen.color.saturation}%) hue-rotate(${screen.color.hue}deg)`;
 
-  // Top-to-bottom Z-order: draw highest index first so Layer 1 (index 0) ALWAYS renders on top!
-  for (let i = layers.length - 1; i >= 0; i--) {
-    const layer = layers[i];
-    if (layer.kind === 'audio' || !layer.visible) continue;
-    const cell = cells[`${layer.id}_${activeCueId}`];
-    const media = cell ? allMedia.find((m) => m.id === cell.mediaId) || null : null;
-    if (!cell || !media) continue;
-    const lx = (layer.x - screen.x) * scaleX;
-    const ly = (layer.y - screen.y) * scaleY;
-    const lw = layer.w * scaleX;
-    const lh = layer.h * scaleY;
-
-    ctx.save();
-    ctx.translate(lx + lw / 2, ly + lh / 2);
-    ctx.rotate((layer.rotation * Math.PI) / 180);
-    ctx.translate(-lw / 2, -lh / 2);
-    renderLayerContent(ctx, layer, cell, media, lw, lh, {
-      ...opts,
-      phaseSec: opts.phaseSec ?? (opts.ts / 1000),
-      forceMutedOutput: true
-    });
-    ctx.restore();
+  if (fadeFromCueId && fadeP < 1) {
+    drawCueOnOutput(fadeFromCueId, 1 - fadeP);
+    drawCueOnOutput(activeCueId, fadeP);
+  } else {
+    drawCueOnOutput(activeCueId, 1);
   }
 
   ctx.filter = 'none';

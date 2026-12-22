@@ -2,6 +2,8 @@ import { app, BrowserWindow, dialog, ipcMain, net, protocol, screen, shell } fro
 import * as path from 'path';
 import * as fs from 'fs';
 import * as dgram from 'dgram';
+import * as crypto from 'crypto';
+import { execFile } from 'child_process';
 import { pathToFileURL } from 'url';
 
 // Ensure video playback in secondary output windows is never blocked by Chromium autoplay policy
@@ -134,6 +136,10 @@ function openOutputWindows(screensPayload: Array<{ id: string; name: string; dis
       width: b.width,
       height: b.height,
       frame: false,
+      thickFrame: false,
+      roundedCorners: false,
+      autoHideMenuBar: true,
+      useContentSize: true,
       resizable: false,
       movable: false,
       fullscreenable: false,
@@ -151,6 +157,7 @@ function openOutputWindows(screensPayload: Array<{ id: string; name: string; dis
       }
     });
 
+    win.setMenuBarVisibility(false);
     win.setAlwaysOnTop(true, 'screen-saver');
     win.loadURL(getRendererUrl(`#output/${encodeURIComponent(sc.id)}`));
     win.once('ready-to-show', () => {
@@ -314,6 +321,43 @@ ipcMain.handle('svp:probe-dropped-paths', async (_e, paths: string[]) => {
   return { files, folders };
 });
 
+function getFfmpegBinary(): string | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const raw: string | null = require('ffmpeg-static');
+    if (!raw) return null;
+    const unpacked = raw.replace('app.asar', 'app.asar.unpacked');
+    if (fs.existsSync(unpacked)) return unpacked;
+    if (fs.existsSync(raw)) return raw;
+  } catch { /* ignore */ }
+  return null;
+}
+
+function scanProFourCC(filePath: string): { codec: string; hasAlpha: boolean; needsDecode: boolean } | null {
+  try {
+    const st = fs.statSync(filePath);
+    const fd = fs.openSync(filePath, 'r');
+    const chunk = 2 * 1024 * 1024;
+    const readPart = (pos: number, len: number) => {
+      const buf = Buffer.alloc(Math.max(0, Math.min(len, st.size - pos)));
+      if (buf.length > 0) fs.readSync(fd, buf, 0, buf.length, pos);
+      return buf;
+    };
+    const head = readPart(0, Math.min(chunk, st.size));
+    const tail = st.size > chunk ? readPart(Math.max(0, st.size - chunk), chunk) : Buffer.alloc(0);
+    fs.closeSync(fd);
+
+    const hasTag = (tag: string) => head.includes(tag) || tail.includes(tag);
+    if (hasTag('HapM')) return { codec: 'HAP Q Alpha', hasAlpha: true, needsDecode: true };
+    if (hasTag('Hap5') || hasTag('HapA')) return { codec: 'HAP Alpha', hasAlpha: true, needsDecode: true };
+    if (hasTag('HapY')) return { codec: 'HAP Q', hasAlpha: false, needsDecode: true };
+    if (hasTag('Hap1')) return { codec: 'HAP', hasAlpha: false, needsDecode: true };
+    if (hasTag('DXDA') || hasTag('DXD5')) return { codec: 'DXV3 Alpha', hasAlpha: true, needsDecode: true };
+    if (hasTag('DXDI') || hasTag('DXD3') || hasTag('DXD1')) return { codec: 'DXV3', hasAlpha: false, needsDecode: true };
+  } catch { /* ignore */ }
+  return null;
+}
+
 function probeLocalFile(filePath: string) {
   const ext = path.extname(filePath).toLowerCase();
   const isAudio = ['.wav', '.mp3', '.flac', '.aac'].includes(ext);
@@ -324,7 +368,8 @@ function probeLocalFile(filePath: string) {
   if (nativeEngine) {
     try { probe = nativeEngine.probeMediaFile(filePath); } catch { probe = null; }
   }
-  const rawCodec = probe?.codec && probe.codec !== 'UNKNOWN' ? probe.codec : '';
+  const proScan = type === 'video' ? scanProFourCC(filePath) : null;
+  const rawCodec = proScan?.codec || (probe?.codec && probe.codec !== 'UNKNOWN' ? probe.codec : '');
   const fallbackCodec = isAudio
     ? ext.slice(1).toUpperCase()
     : isImage
@@ -335,19 +380,63 @@ function probeLocalFile(filePath: string) {
           ? 'H.264'
           : ext.slice(1).toUpperCase();
   const codec = rawCodec || fallbackCodec;
+  const isProCodec = !!proScan?.needsDecode || /^(HAP|DXV)/i.test(codec);
+  const hasAlpha = proScan?.hasAlpha ?? probe?.hasAlpha ?? false;
+
   return {
     name: path.basename(filePath),
     path: filePath,
     mediaUrl: `svp-media://${encodeURIComponent(filePath)}`,
     type,
     codec,
-    hasAlpha: probe?.hasAlpha ?? false,
-    pipeline: probe?.pipeline || 'GPU Hardware Decode',
+    hasAlpha,
+    needsDecode: isProCodec,
+    pipeline: isProCodec ? 'Native FFmpeg HAP/DXV3 Decode' : (probe?.pipeline || 'GPU Hardware Decode'),
     width: probe?.width || 1920,
     height: probe?.height || 1080,
     duration: probe?.durationSec || (isImage ? 0 : 60)
   };
 }
+
+ipcMain.handle('svp:prepare-pro-media', async (_e, payload: { filePath: string; hasAlpha: boolean }) => {
+  const ffmpeg = getFfmpegBinary();
+  if (!ffmpeg || !payload?.filePath || !fs.existsSync(payload.filePath)) {
+    return { ok: false, error: 'FFmpeg decoder unavailable' };
+  }
+  try {
+    const st = fs.statSync(payload.filePath);
+    const hash = crypto.createHash('md5').update(`${payload.filePath}|${st.size}|${st.mtimeMs}|${payload.hasAlpha}`).digest('hex');
+    const cacheDir = path.join(app.getPath('userData'), 'decode-cache');
+    fs.mkdirSync(cacheDir, { recursive: true });
+    const outExt = payload.hasAlpha ? '.webm' : '.mp4';
+    const outFile = path.join(cacheDir, `${hash}${outExt}`);
+    const thumbFile = path.join(cacheDir, `${hash}.jpg`);
+
+    if (!fs.existsSync(outFile)) {
+      const args = payload.hasAlpha
+        ? ['-y', '-i', payload.filePath, '-c:v', 'libvpx-vp9', '-pix_fmt', 'yuva420p', '-deadline', 'realtime', '-cpu-used', '6', '-crf', '24', '-b:v', '0', '-c:a', 'libopus', outFile]
+        : ['-y', '-i', payload.filePath, '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '18', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-c:a', 'aac', '-b:a', '192k', outFile];
+      await new Promise<void>((resolve, reject) => {
+        execFile(ffmpeg, args, { windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (err) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+    }
+    if (!fs.existsSync(thumbFile)) {
+      await new Promise<void>((resolve) => {
+        execFile(ffmpeg, ['-y', '-ss', '0.5', '-i', payload.filePath, '-vframes', '1', '-vf', 'scale=160:-1', thumbFile], { windowsHide: true }, () => resolve());
+      });
+    }
+    return {
+      ok: true,
+      mediaUrl: `svp-media://${encodeURIComponent(outFile)}`,
+      thumbUrl: fs.existsSync(thumbFile) ? `svp-media://${encodeURIComponent(thumbFile)}` : undefined
+    };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  }
+});
 
 ipcMain.handle('svp:reveal-in-folder', (_e, filePath: string) => {
   if (filePath && fs.existsSync(filePath)) shell.showItemInFolder(filePath);

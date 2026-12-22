@@ -5,6 +5,7 @@ const svpApi = {
   importMediaFiles: () => ipcRenderer.invoke('svp:import-media-files'),
   importMediaFolder: () => ipcRenderer.invoke('svp:import-media-folder'),
   probeDroppedPaths: (paths: string[]) => ipcRenderer.invoke('svp:probe-dropped-paths', paths),
+  prepareProMedia: (payload: { filePath: string; hasAlpha: boolean }) => ipcRenderer.invoke('svp:prepare-pro-media', payload),
   getPathForFile: (file: File) => {
     try {
       if (webUtils && typeof webUtils.getPathForFile === 'function') {

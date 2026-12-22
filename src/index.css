@@ -132,12 +132,6 @@ input[type="range"].pro-slider::-webkit-slider-thumb {
 
 .stage-grid {
   background-color: var(--stage-bg);
-  background-image:
-    linear-gradient(to right, var(--stage-grid-sm) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--stage-grid-sm) 1px, transparent 1px),
-    linear-gradient(to right, var(--stage-grid-lg) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--stage-grid-lg) 1px, transparent 1px);
-  background-size: 20px 20px, 20px 20px, 100px 100px, 100px 100px;
 }
 
 .panel-tab-active {

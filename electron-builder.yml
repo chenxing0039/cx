@@ -9,6 +9,8 @@ files:
   - assets/icon.png
   - assets/icon.ico
   - package.json
+asarUnpack:
+  - "node_modules/ffmpeg-static/**"
 extraResources:
   - from: native/build/Release/svp_native_engine.node
     to: native/svp_native_engine.node

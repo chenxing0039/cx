@@ -73,7 +73,10 @@ export interface MediaItem {
   res: string;
   path: string;
   mediaUrl?: string;
+  thumbUrl?: string;
   hasAlpha?: boolean;
+  needsDecode?: boolean;
+  decoding?: boolean;
   hasAudio?: boolean;
   pattern?: TestPatternType;
   params?: Record<string, any>;
@@ -188,6 +191,7 @@ export interface ProbedFileResult {
   type: 'video' | 'image' | 'audio';
   codec: string;
   hasAlpha: boolean;
+  needsDecode?: boolean;
   pipeline: string;
   width: number;
   height: number;
@@ -210,6 +214,7 @@ export interface SvpApiBridge {
   importMediaFiles: () => Promise<ProbedFileResult[]>;
   importMediaFolder: () => Promise<{ folderName: string; files: ProbedFileResult[] }>;
   probeDroppedPaths: (paths: string[]) => Promise<{ files: ProbedFileResult[]; folders: Array<{ name: string; files: ProbedFileResult[] }> }>;
+  prepareProMedia: (payload: { filePath: string; hasAlpha: boolean }) => Promise<{ ok: boolean; mediaUrl?: string; thumbUrl?: string; error?: string }>;
   getPathForFile: (file: File) => string;
   replaceMediaFile: () => Promise<ProbedFileResult | null>;
   revealInFolder: (filePath: string) => Promise<void>;

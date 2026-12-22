@@ -14,6 +14,7 @@ interface OutputPayload {
   masterBrightness: number;
   masterVolume: number;
   mediaTimes?: Record<string, number>;
+  transition?: { fromCueId: string; toCueId: string; startEpochMs: number; durationMs: number } | null;
 }
 
 export const OutputWindow: React.FC<{ screenId: string }> = ({ screenId }) => {
@@ -49,7 +50,8 @@ export const OutputWindow: React.FC<{ screenId: string }> = ({ screenId }) => {
             masterVolume: st.masterVolume,
             ts,
             mediaTimes: st.mediaTimes,
-            phaseSec: (ts - startTs) / 1000
+            phaseSec: (ts - startTs) / 1000,
+            transition: st.transition
           });
         }
       }
@@ -64,8 +66,8 @@ export const OutputWindow: React.FC<{ screenId: string }> = ({ screenId }) => {
   }, [screenId]);
 
   return (
-    <div className="w-screen h-screen bg-black overflow-hidden select-none">
-      <canvas ref={canvasRef} className="w-full h-full block" />
+    <div className="w-screen h-screen bg-black overflow-hidden select-none border-0 m-0 p-0 outline-none">
+      <canvas ref={canvasRef} className="w-full h-full block border-0 m-0 p-0 outline-none" />
     </div>
   );
 };
