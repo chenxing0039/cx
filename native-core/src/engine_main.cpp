@@ -1,0 +1,721 @@
+#include "gl_loader.h"
+#include "mpv_bridge.h"
+#include "types.h"
+#include "layer_player.h"
+#include "test_patterns.h"
+#include "compositor.h"
+#include "output_manager.h"
+#include "hardware_io.h"
+#include "preview_server.h"
+
+#include <GLFW/glfw3.h>
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <clocale>
+#include <cstdio>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <queue>
+#include <string>
+#include <thread>
+#include <vector>
+
+using json = nlohmann::json;
+using namespace svp;
+
+namespace {
+
+std::mutex g_stdoutMtx;
+void emitJson(const json& j) {
+  std::lock_guard<std::mutex> lk(g_stdoutMtx);
+  std::string line = j.dump();
+  std::fwrite(line.data(), 1, line.size(), stdout);
+  std::fputc('\n', stdout);
+  std::fflush(stdout);
+}
+
+ScaleMode parseScaleMode(const std::string& s) {
+  if (s == "fill" || s == "cover") return ScaleMode::Fill;
+  if (s == "stretch") return ScaleMode::Stretch;
+  return ScaleMode::Fit;
+}
+
+BlendMode parseBlendMode(const std::string& s) {
+  if (s == "lighter" || s == "add") return BlendMode::Add;
+  if (s == "multiply") return BlendMode::Multiply;
+  if (s == "screen") return BlendMode::Screen;
+  return BlendMode::Normal;
+}
+
+PatternKind parsePatternKind(const std::string& s) {
+  if (s == "solid" || s == "white") return PatternKind::Solid;
+  if (s == "gray" || s == "grayscale") return PatternKind::Grayscale;
+  if (s == "bars" || s == "colorbars") return PatternKind::ColorBars;
+  if (s == "cross" || s == "crosshair") return PatternKind::Crosshair;
+  if (s == "grid" || s == "screenid") return PatternKind::ScreenId;
+  if (s == "strobe") return PatternKind::Strobe;
+  if (s == "radar") return PatternKind::Radar;
+  if (s == "breathe") return PatternKind::Breathe;
+  return PatternKind::None;
+}
+
+void parseHexColor(const std::string& hex, float out[3]) {
+  if (hex.size() == 7 && hex[0] == '#') {
+    unsigned int r = 255, g = 255, b = 255;
+    if (std::sscanf(hex.c_str() + 1, "%02x%02x%02x", &r, &g, &b) == 3) {
+      out[0] = r / 255.0f;
+      out[1] = g / 255.0f;
+      out[2] = b / 255.0f;
+    }
+  }
+}
+
+void parseColorGrade(const json& j, ColorGrade& c) {
+  if (!j.is_object()) return;
+  c.brightness = j.value("brightness", 100.0f);
+  c.contrast   = j.value("contrast", 100.0f);
+  c.saturation = j.value("saturation", 100.0f);
+  c.gamma      = j.value("gamma", 2.2f);
+  c.tempKelvin = j.value("temp", j.value("tempKelvin", 6500.0f));
+  c.hue        = j.value("hue", 0.0f);
+  c.rgb[0]     = j.value("r", 255.0f);
+  c.rgb[1]     = j.value("g", 255.0f);
+  c.rgb[2]     = j.value("b", 255.0f);
+}
+
+void parseEdge4(const json& j, Edge4& e) {
+  if (!j.is_object()) return;
+  e.top    = j.value("top", 0.0f);
+  e.bottom = j.value("bottom", 0.0f);
+  e.left   = j.value("left", 0.0f);
+  e.right  = j.value("right", 0.0f);
+}
+
+void parseKeying(const json& j, KeyingParams& k) {
+  if (!j.is_object()) return;
+  k.enabled = j.value("enabled", false);
+  std::string m = j.value("mode", "chroma");
+  k.mode = (m == "luma") ? 1 : 0;
+  if (j.contains("color") && j["color"].is_string()) parseHexColor(j["color"], k.color);
+  k.tolerance = j.value("tolerance", 25.0f) / 100.0f;
+  k.softness  = j.value("softness", 10.0f) / 100.0f;
+}
+
+struct ReadbackFbo {
+  GLuint fbo = 0;
+  GLuint tex = 0;
+  int w = 0, h = 0;
+  std::vector<uint8_t> rgb;
+
+  void ensure(int nw, int nh) {
+    if (fbo && w == nw && h == nh) return;
+    if (!fbo) gl::glGenFramebuffers(1, &fbo);
+    if (!tex) glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, nw, nh, 0, GL_RGB, GL_UNSIGNED_BYTE, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    gl::glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    gl::glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    w = nw; h = nh;
+    rgb.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 3);
+  }
+
+  void destroy() {
+    if (fbo) { gl::glDeleteFramebuffers(1, &fbo); fbo = 0; }
+    if (tex) { glDeleteTextures(1, &tex); tex = 0; }
+  }
+};
+
+} // namespace
+
+int main() {
+  std::setlocale(LC_NUMERIC, "C");
+
+  if (!glfwInit()) {
+    emitJson({{"type", "error"}, {"message", "GLFW init failed"}});
+    return 1;
+  }
+
+  std::string mpvErr;
+  if (!mpv::loadLibrary(mpvErr)) {
+    emitJson({{"type", "error"}, {"message", mpvErr}});
+    glfwTerminate();
+    return 1;
+  }
+
+  // Hidden 1x1 OpenGL 3.3 master context owning all shared VRAM textures & libmpv decoders
+  glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+  glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+  glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+  glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+
+  GLFWwindow* hiddenWin = glfwCreateWindow(64, 64, "SVP Native Engine Host", nullptr, nullptr);
+  glfwDefaultWindowHints();
+  if (!hiddenWin) {
+    emitJson({{"type", "error"}, {"message", "OpenGL 3.3 hidden context failed"}});
+    mpv::unloadLibrary();
+    glfwTerminate();
+    return 1;
+  }
+
+  glfwMakeContextCurrent(hiddenWin);
+  glfwSwapInterval(0);
+
+  if (!gl::loadFunctions()) {
+    emitJson({{"type", "error"}, {"message", "OpenGL 3.3 functions load failed"}});
+    glfwDestroyWindow(hiddenWin);
+    mpv::unloadLibrary();
+    glfwTerminate();
+    return 1;
+  }
+
+  StageCompositor compositor;
+  PatternRenderer patternRenderer;
+  OutputManager outputs;
+  PreviewHttpServer previewServer;
+  MidiInput midi;
+  BackupSync backup;
+  LtcGenerator ltc;
+
+  compositor.init(1920, 1080);
+  patternRenderer.init();
+  previewServer.start();
+
+  // Dedicated silent preview player
+  auto previewPlayer = std::make_unique<LayerPlayer>("Preview", "pvw_silent");
+  previewPlayer->params.muted = true;
+  previewPlayer->init();
+
+  // Query audio devices via previewPlayer
+  json audioDevsJson = json::array();
+  try {
+    auto parsed = json::parse(previewPlayer->queryAudioDeviceListJson());
+    if (parsed.is_array()) audioDevsJson = parsed;
+  } catch (...) {}
+
+  json displaysJson = json::array();
+  for (const auto& d : outputs.enumerateDisplays()) {
+    displaysJson.push_back({
+      {"index", d.index}, {"name", d.name}, {"x", d.x}, {"y", d.y},
+      {"width", d.width}, {"height", d.height}, {"refreshRate", d.refreshRate}, {"primary", d.primary}
+    });
+  }
+
+  json midiDevsJson = json::array();
+  for (const auto& m : midi.enumerateDevices()) midiDevsJson.push_back(m);
+
+  emitJson({
+    {"type", "ready"},
+    {"previewPort", previewServer.port()},
+    {"displays", displaysJson},
+    {"audioDevices", audioDevsJson},
+    {"midiDevices", midiDevsJson}
+  });
+
+  // Stdin JSON-RPC reader thread
+  std::mutex cmdMtx;
+  std::queue<json> cmdQueue;
+  std::atomic<bool> quitFlag{ false };
+
+  std::thread stdinThread([&]() {
+    std::string line;
+    while (std::getline(std::cin, line)) {
+      if (line.empty()) continue;
+      try {
+        json j = json::parse(line);
+        std::lock_guard<std::mutex> lk(cmdMtx);
+        cmdQueue.push(std::move(j));
+      } catch (...) {}
+    }
+    quitFlag.store(true);
+  });
+
+  // Runtime engine state
+  std::vector<ScreenConfig> screens;
+  std::vector<std::unique_ptr<LayerPlayer>> layers;
+  std::map<std::string, MediaItem> mediaMap;
+  std::map<std::string, CellConfig> cellMap;
+  std::string activeCueId;
+  std::string playState = "stopped"; // "playing" | "paused" | "stopped"
+  bool outputsEnabled = false;
+  bool hold = false;
+  bool blackout = false;
+  float masterBrightness = 100.0f;
+  float masterVolume = 100.0f;
+  std::string audioDevice = "auto";
+
+  bool previewActive = false;
+  std::string previewMediaId;
+
+  ReadbackFbo stageReadback;
+  ReadbackFbo pvwReadback;
+  GLuint stageSrcFbo = 0;
+  gl::glGenFramebuffers(1, &stageSrcFbo);
+  GLuint pvwSrcFbo = 0;
+  gl::glGenFramebuffers(1, &pvwSrcFbo);
+
+  auto findOrCreateLayer = [&](const std::string& id, const std::string& name) -> LayerPlayer* {
+    for (auto& lp : layers) {
+      if (lp && lp->params.id == id) return lp.get();
+    }
+    auto lp = std::make_unique<LayerPlayer>(name, id);
+    if (lp->init()) {
+      lp->setAudioDevice(audioDevice);
+      LayerPlayer* ptr = lp.get();
+      layers.push_back(std::move(lp));
+      return ptr;
+    }
+    return nullptr;
+  };
+
+  auto applyCueToLayers = [&](const std::string& cueId, float fadeSec, bool autoPlay, bool forceReload) {
+    if (fadeSec > 0.02f) {
+      compositor.beginCrossfade(fadeSec, static_cast<float>(glfwGetTime()));
+    }
+    activeCueId = cueId;
+    bool anyMedia = false;
+
+    for (auto& lp : layers) {
+      if (!lp) continue;
+      std::string ck = lp->params.id + "_" + cueId;
+      auto cit = cellMap.find(ck);
+      if (cit == cellMap.end() || cit->second.mediaId.empty()) {
+        lp->unload();
+        lp->activeMediaId.clear();
+        continue;
+      }
+      const auto& cell = cit->second;
+      auto mit = mediaMap.find(cell.mediaId);
+      if (mit == mediaMap.end()) {
+        lp->unload();
+        lp->activeMediaId.clear();
+        continue;
+      }
+      const auto& m = mit->second;
+      anyMedia = true;
+      if (m.kind == MediaKind::Pattern) {
+        lp->unload();
+        lp->activeMediaId = m.id;
+      } else if (!m.path.empty()) {
+        if (forceReload || lp->activeMediaId != m.id || !lp->hasMedia()) {
+          lp->activeMediaId = m.id;
+          lp->loadFile(m.path, autoPlay);
+          if (cell.trimIn > 0.05) lp->seekAbsolute(cell.trimIn);
+        } else {
+          lp->setPaused(!autoPlay);
+        }
+      }
+    }
+
+    if (!anyMedia) playState = "stopped";
+    else playState = autoPlay ? "playing" : "paused";
+  };
+
+  double lastTime = glfwGetTime();
+  double lastTelemetry = lastTime;
+  double lastPreviewSubmit = lastTime;
+  double fpsSmooth = 60.0;
+
+  while (!quitFlag.load()) {
+    glfwPollEvents();
+    glfwMakeContextCurrent(hiddenWin);
+
+    double now = glfwGetTime();
+    double dt = std::clamp(now - lastTime, 0.0001, 0.1);
+    lastTime = now;
+    fpsSmooth = fpsSmooth * 0.9 + (1.0 / dt) * 0.1;
+
+    // 1. Process incoming JSON-RPC commands
+    while (true) {
+      json cmd;
+      {
+        std::lock_guard<std::mutex> lk(cmdMtx);
+        if (cmdQueue.empty()) break;
+        cmd = std::move(cmdQueue.front());
+        cmdQueue.pop();
+      }
+
+      std::string op = cmd.value("cmd", "");
+      if (op == "quit") {
+        quitFlag.store(true);
+        break;
+      } else if (op == "sync_scene") {
+        int sw = cmd.value("stageW", 1920);
+        int sh = cmd.value("stageH", 1080);
+        compositor.resize(sw, sh);
+        masterBrightness = cmd.value("masterBrightness", 100.0f);
+        masterVolume = cmd.value("masterVolume", 100.0f);
+
+        // Screens
+        if (cmd.contains("screens") && cmd["screens"].is_array()) {
+          screens.clear();
+          for (const auto& js : cmd["screens"]) {
+            ScreenConfig s;
+            s.id = js.value("id", "scr_1");
+            s.name = js.value("name", "Screen 1");
+            s.monitorIndex = js.value("monitorIndex", -1);
+            s.x = js.value("x", 0.0f); s.y = js.value("y", 0.0f);
+            s.w = js.value("w", 1920.0f); s.h = js.value("h", 1080.0f);
+            s.rotation = js.value("rotation", 0.0f);
+            if (js.contains("color")) parseColorGrade(js["color"], s.color);
+            if (js.contains("feather")) parseEdge4(js["feather"], s.feather);
+            screens.push_back(s);
+          }
+          if (outputsEnabled) outputs.syncWithScreens(hiddenWin, screens, true);
+        }
+
+        // Media catalog
+        if (cmd.contains("media") && cmd["media"].is_array()) {
+          mediaMap.clear();
+          for (const auto& jm : cmd["media"]) {
+            MediaItem m;
+            m.id = jm.value("id", "");
+            m.name = jm.value("name", "");
+            m.path = jm.value("path", "");
+            std::string tp = jm.value("type", "video");
+            std::string pat = jm.value("pattern", "");
+            if (!pat.empty()) {
+              m.kind = MediaKind::Pattern;
+              m.pattern = parsePatternKind(pat);
+              if (jm.contains("colorA") && jm["colorA"].is_string()) parseHexColor(jm["colorA"], m.patternParams.colorA);
+              if (jm.contains("patternParams") && jm["patternParams"].is_object()) {
+                const auto& pp = jm["patternParams"];
+                m.patternParams.lineThickness = pp.value("lineThickness", 2.0f);
+                m.patternParams.safeFrameMargin = pp.value("safeFrameMargin", 10.0f);
+                m.patternParams.gridSize = pp.value("gridSize", 128);
+                m.patternParams.strobeHz = pp.value("strobeHz", 2.0f);
+                m.patternParams.radarMode = pp.value("radarMode", 0);
+                m.patternParams.radarSpeed = pp.value("radarSpeed", 0.5f);
+                m.patternParams.breatheCount = pp.value("breatheCount", 4);
+                m.patternParams.breatheSpeed = pp.value("breatheSpeed", 0.35f);
+                if (pp.contains("colorA") && pp["colorA"].is_string()) parseHexColor(pp["colorA"], m.patternParams.colorA);
+                if (pp.contains("breatheColors") && pp["breatheColors"].is_array()) {
+                  int ci = 0;
+                  for (const auto& hc : pp["breatheColors"]) {
+                    if (ci < 7 && hc.is_string()) parseHexColor(hc, m.patternParams.breatheColors[ci]);
+                    ++ci;
+                  }
+                }
+              }
+            } else if (tp == "image") m.kind = MediaKind::Image;
+            else if (tp == "audio") m.kind = MediaKind::Audio;
+            else m.kind = MediaKind::Video;
+            if (!m.id.empty()) mediaMap[m.id] = m;
+          }
+        }
+
+        // Cells
+        if (cmd.contains("cells") && cmd["cells"].is_object()) {
+          cellMap.clear();
+          for (auto it = cmd["cells"].begin(); it != cmd["cells"].end(); ++it) {
+            const auto& jc = it.value();
+            CellConfig c;
+            c.mediaId = jc.value("mediaId", "");
+            c.muted = jc.value("muted", false);
+            c.volume = jc.value("volume", 100.0f);
+            c.speed = jc.value("speed", 1.0f);
+            c.trimIn = jc.value("trimIn", 0.0);
+            c.trimOut = jc.value("trimOut", 0.0);
+            if (jc.contains("scaleMode") && jc["scaleMode"].is_string()) {
+              std::string sm = jc["scaleMode"];
+              c.scaleMode = (sm == "inherit") ? -1 : static_cast<int>(parseScaleMode(sm));
+            }
+            if (jc.contains("blendMode") && jc["blendMode"].is_string()) {
+              std::string bm = jc["blendMode"];
+              c.blendMode = (bm == "inherit") ? -1 : static_cast<int>(parseBlendMode(bm));
+            }
+            std::string pm = jc.value("playMode", "loop");
+            c.playMode = (pm == "loop") ? PlayEndAction::Loop : PlayEndAction::HoldLast;
+            if (jc.contains("color")) parseColorGrade(jc["color"], c.color);
+            if (jc.contains("crop")) parseEdge4(jc["crop"], c.crop);
+            if (jc.contains("feather")) parseEdge4(jc["feather"], c.feather);
+            if (jc.contains("keying")) parseKeying(jc["keying"], c.keying);
+            cellMap[it.key()] = c;
+          }
+        }
+
+        // Layers (preserve exact order from UI!)
+        if (cmd.contains("layers") && cmd["layers"].is_array()) {
+          std::vector<std::unique_ptr<LayerPlayer>> ordered;
+          for (const auto& jl : cmd["layers"]) {
+            std::string id = jl.value("id", "");
+            std::string name = jl.value("name", "Layer");
+            if (id.empty()) continue;
+
+            std::unique_ptr<LayerPlayer> found;
+            for (auto& existing : layers) {
+              if (existing && existing->params.id == id) { found = std::move(existing); break; }
+            }
+            if (!found) {
+              found = std::make_unique<LayerPlayer>(name, id);
+              if (found->init()) found->setAudioDevice(audioDevice);
+            }
+            auto& p = found->params;
+            p.name = name;
+            p.isAudioOnly = (jl.value("kind", "video") == "audio");
+            p.visible = jl.value("visible", true);
+            p.muted = jl.value("muted", false);
+            p.volume = jl.value("volume", 100.0f);
+            p.opacity = jl.value("opacity", 100.0f);
+            p.x = jl.value("x", 0.0f); p.y = jl.value("y", 0.0f);
+            p.w = jl.value("w", 1920.0f); p.h = jl.value("h", 1080.0f);
+            p.rotation = jl.value("rotation", 0.0f);
+            p.scaleMode = parseScaleMode(jl.value("scaleMode", "fit"));
+            p.blendMode = parseBlendMode(jl.value("blendMode", "source-over"));
+            if (jl.contains("color")) {
+              ColorGrade cg; parseColorGrade(jl["color"], cg);
+              p.brightness = cg.brightness; p.contrast = cg.contrast; p.saturation = cg.saturation;
+              p.gamma = cg.gamma; p.tempKelvin = cg.tempKelvin; p.hue = cg.hue;
+              p.rgb[0] = cg.rgb[0]; p.rgb[1] = cg.rgb[1]; p.rgb[2] = cg.rgb[2];
+            }
+            if (jl.contains("feather")) {
+              Edge4 ef; parseEdge4(jl["feather"], ef);
+              p.featherTop = ef.top; p.featherBottom = ef.bottom; p.featherLeft = ef.left; p.featherRight = ef.right;
+            }
+            if (jl.contains("keying")) {
+              KeyingParams kp; parseKeying(jl["keying"], kp);
+              p.keyEnabled = kp.enabled; p.keyMode = kp.mode;
+              p.keyColor[0] = kp.color[0]; p.keyColor[1] = kp.color[1]; p.keyColor[2] = kp.color[2];
+              p.keyTolerance = kp.tolerance; p.keySoftness = kp.softness;
+            }
+            ordered.push_back(std::move(found));
+          }
+          layers = std::move(ordered);
+        }
+
+        // Hot-replace active cue media if user dropped a new media file onto an active cell while playing!
+        if (cmd.contains("activeCueId") && cmd["activeCueId"].is_string()) {
+          std::string cid = cmd["activeCueId"];
+          if (!cid.empty() && cid == activeCueId && playState != "stopped") {
+            applyCueToLayers(cid, 0.0f, playState == "playing", false);
+          }
+        }
+      } else if (op == "trigger_cue") {
+        std::string cid = cmd.value("cueId", "");
+        float fadeSec = cmd.value("fadeSec", 0.5f);
+        bool autoPlay = cmd.value("autoPlay", true);
+        applyCueToLayers(cid, fadeSec, autoPlay, true);
+      } else if (op == "play") {
+        if (playState == "stopped" && !activeCueId.empty()) {
+          applyCueToLayers(activeCueId, 0.0f, true, false);
+        } else {
+          playState = "playing";
+          for (auto& lp : layers) if (lp && lp->hasMedia()) lp->setPaused(false);
+        }
+      } else if (op == "pause") {
+        playState = "paused";
+        for (auto& lp : layers) if (lp && lp->hasMedia()) lp->setPaused(true);
+      } else if (op == "stop") {
+        playState = "stopped";
+        for (auto& lp : layers) if (lp && lp->hasMedia()) lp->stopAndReset();
+      } else if (op == "reset") {
+        bool wasPlaying = (playState == "playing");
+        for (auto& lp : layers) {
+          if (lp && lp->hasMedia()) {
+            lp->seekAbsolute(0.0);
+            lp->setPaused(!wasPlaying);
+          }
+        }
+      } else if (op == "seek") {
+        std::string lid = cmd.value("layerId", "*");
+        double t = cmd.value("time", 0.0);
+        for (auto& lp : layers) {
+          if (!lp || !lp->hasMedia()) continue;
+          if (lid == "*" || lp->params.id == lid) lp->seekAbsolute(t);
+        }
+      } else if (op == "hold") {
+        bool nh = cmd.value("value", false);
+        if (nh && !hold) compositor.captureHoldFrame();
+        hold = nh;
+      } else if (op == "blackout") {
+        blackout = cmd.value("value", false);
+      } else if (op == "outputs") {
+        outputsEnabled = cmd.value("enabled", false);
+        outputs.syncWithScreens(hiddenWin, screens, outputsEnabled);
+      } else if (op == "preview") {
+        previewActive = cmd.value("active", false);
+        previewMediaId = cmd.value("mediaId", "");
+        if (!previewActive) {
+          previewPlayer->unload();
+        } else {
+          auto mit = mediaMap.find(previewMediaId);
+          if (mit != mediaMap.end() && mit->second.kind != MediaKind::Pattern && !mit->second.path.empty()) {
+            previewPlayer->params.muted = true;
+            previewPlayer->loadFile(mit->second.path, true);
+          } else {
+            previewPlayer->unload();
+          }
+        }
+      } else if (op == "set_audio_device") {
+        audioDevice = cmd.value("device", "auto");
+        for (auto& lp : layers) if (lp) lp->setAudioDevice(audioDevice);
+      } else if (op == "set_midi_device") {
+        int idx = cmd.value("index", -1);
+        if (idx < 0) midi.close();
+        else midi.open(idx);
+      } else if (op == "ltc") {
+        if (cmd.value("action", "") == "start") {
+          ltc.start(cmd.value("fps", 25), cmd.value("h", 1), cmd.value("m", 0), cmd.value("s", 0), cmd.value("audio", false));
+        } else {
+          ltc.stop();
+        }
+      } else if (op == "backup") {
+        backup.configure(static_cast<BackupRole>(cmd.value("role", 0)), cmd.value("ip", "192.168.10.22"), cmd.value("port", 9420));
+      } else if (op == "backup_send") {
+        backup.sendCommand({ cmd.value("action", ""), cmd.value("pageIndex", 0), cmd.value("cueIndex", 0), cmd.value("flag", 0) });
+      }
+    }
+
+    if (quitFlag.load()) break;
+
+    // 2. Tick LTC, MIDI, Backup UDP
+    if (ltc.isRunning()) ltc.tick(dt);
+    int note = -1;
+    while (midi.popNote(note)) {
+      emitJson({{"type", "midi_note"}, {"note", note}});
+    }
+    SyncCommand scmd;
+    while (backup.pollCommand(scmd)) {
+      emitJson({{"type", "backup_cmd"}, {"action", scmd.action}, {"pageIndex", scmd.pageIndex}, {"cueIndex", scmd.cueIndex}, {"flag", scmd.flag}});
+    }
+
+    // 3. Update every independent LayerPlayer & composite Stage on GPU
+    std::vector<RenderLayerSlot> renderSlots;
+    renderSlots.reserve(layers.size());
+    for (auto& lp : layers) {
+      if (!lp) continue;
+      const CellConfig* cell = nullptr;
+      const MediaItem* media = nullptr;
+      if (!activeCueId.empty()) {
+        auto cit = cellMap.find(lp->params.id + "_" + activeCueId);
+        if (cit != cellMap.end() && !cit->second.mediaId.empty()) {
+          cell = &cit->second;
+          auto mit = mediaMap.find(cell->mediaId);
+          if (mit != mediaMap.end()) media = &mit->second;
+        }
+      }
+      lp->syncAudioAndSpeed(
+        masterVolume,
+        cell ? cell->muted : false,
+        cell ? cell->volume : 100.0f,
+        cell ? cell->speed : 1.0f,
+        cell ? (cell->playMode == PlayEndAction::Loop) : true
+      );
+      lp->updateAndRenderToFbo();
+      renderSlots.push_back({ lp.get(), cell, media });
+    }
+
+    if (previewActive && previewPlayer->hasMedia()) {
+      previewPlayer->syncAudioAndSpeed(0.0f, true);
+      previewPlayer->updateAndRenderToFbo();
+    }
+
+    compositor.renderStage(renderSlots, patternRenderer, masterBrightness, static_cast<float>(now));
+
+    // 4. Present 4K uncompressed shared VRAM texture to ALL physical extended outputs (0ms sync!)
+    GLuint outTex = hold ? compositor.holdTexture() : compositor.liveTexture();
+    outputs.presentAll(hiddenWin, outTex, compositor.width(), compositor.height(), screens, blackout);
+
+    // 5. Feed lightweight ~30fps GPU-downscaled preview frames to localhost MJPEG ONLY if UI is connected
+    if (now - lastPreviewSubmit >= 0.033) {
+      lastPreviewSubmit = now;
+      if (previewServer.hasStageClients()) {
+        int pw = 960;
+        int ph = std::max(180, static_cast<int>(std::round(pw * (static_cast<double>(compositor.height()) / std::max(1, compositor.width())))));
+        stageReadback.ensure(pw, ph);
+        gl::glBindFramebuffer(GL_READ_FRAMEBUFFER, stageSrcFbo);
+        gl::glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, compositor.liveTexture(), 0);
+        gl::glBindFramebuffer(GL_DRAW_FRAMEBUFFER, stageReadback.fbo);
+        gl::glBlitFramebuffer(0, 0, compositor.width(), compositor.height(), 0, 0, pw, ph, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+        gl::glBindFramebuffer(GL_READ_FRAMEBUFFER, stageReadback.fbo);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glReadPixels(0, 0, pw, ph, GL_RGB, GL_UNSIGNED_BYTE, stageReadback.rgb.data());
+        gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        previewServer.submitStageRgb(stageReadback.rgb.data(), pw, ph);
+      }
+      if (previewActive && previewServer.hasPreviewClients()) {
+        GLuint pTex = 0;
+        int srcW = 640, srcH = 360;
+        auto mit = mediaMap.find(previewMediaId);
+        if (mit != mediaMap.end() && mit->second.kind == MediaKind::Pattern && mit->second.pattern != PatternKind::None) {
+          pTex = patternRenderer.renderPattern(mit->second.pattern, mit->second.patternParams, 480, 270, static_cast<float>(now));
+          srcW = 480; srcH = 270;
+        } else if (previewPlayer->hasValidFrame() && previewPlayer->textureId() != 0) {
+          pTex = previewPlayer->textureId();
+          srcW = previewPlayer->texWidth();
+          srcH = previewPlayer->texHeight();
+        }
+        if (pTex != 0) {
+          pvwReadback.ensure(480, 270);
+          gl::glBindFramebuffer(GL_READ_FRAMEBUFFER, pvwSrcFbo);
+          gl::glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, pTex, 0);
+          gl::glBindFramebuffer(GL_DRAW_FRAMEBUFFER, pvwReadback.fbo);
+          gl::glBlitFramebuffer(0, 0, srcW, srcH, 0, 0, 480, 270, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+          gl::glBindFramebuffer(GL_READ_FRAMEBUFFER, pvwReadback.fbo);
+          glPixelStorei(GL_PACK_ALIGNMENT, 1);
+          glReadPixels(0, 0, 480, 270, GL_RGB, GL_UNSIGNED_BYTE, pvwReadback.rgb.data());
+          gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
+          previewServer.submitPreviewRgb(pvwReadback.rgb.data(), 480, 270);
+        }
+      }
+    }
+
+    // 6. Emit lightweight telemetry to Electron UI every 60ms
+    if (now - lastTelemetry >= 0.06) {
+      lastTelemetry = now;
+      json jLayers = json::object();
+      for (const auto& lp : layers) {
+        if (!lp) continue;
+        jLayers[lp->params.id] = {
+          {"t", lp->currentTime()},
+          {"d", lp->duration()},
+          {"hasMedia", lp->hasMedia()},
+          {"codec", lp->codecName()},
+          {"hw", lp->hwdecCurrent()}
+        };
+      }
+      emitJson({
+        {"type", "telemetry"},
+        {"fps", fpsSmooth},
+        {"playState", playState},
+        {"outputsActive", outputs.activeCount()},
+        {"ltc", ltc.formatTimecode()},
+        {"ltcRunning", ltc.isRunning()},
+        {"backupSent", backup.sentCount()},
+        {"backupRecv", backup.recvCount()},
+        {"layers", jLayers}
+      });
+    }
+
+    // Pace cleanly around 60fps when no output VSync is blocking
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+
+  // Clean shutdown
+  if (stageSrcFbo) gl::glDeleteFramebuffers(1, &stageSrcFbo);
+  if (pvwSrcFbo) gl::glDeleteFramebuffers(1, &pvwSrcFbo);
+  stageReadback.destroy();
+  pvwReadback.destroy();
+  previewServer.stop();
+  ltc.stop();
+  midi.close();
+  backup.shutdown();
+  outputs.closeAll(hiddenWin);
+  previewPlayer.reset();
+  layers.clear();
+  patternRenderer.destroy();
+  compositor.destroy();
+  glfwDestroyWindow(hiddenWin);
+  mpv::unloadLibrary();
+  glfwTerminate();
+  if (stdinThread.joinable()) stdinThread.detach();
+  return 0;
+}

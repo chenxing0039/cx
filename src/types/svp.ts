@@ -235,6 +235,10 @@ export interface SvpApiBridge {
   winClose: () => Promise<void>;
   onRequestClose: (cb: () => void) => () => void;
   confirmQuit: () => Promise<void>;
+  engineCmd: (cmd: Record<string, unknown>) => void;
+  getEngineReady: () => Promise<Record<string, unknown> | null>;
+  onEngineEvent: (cb: (ev: Record<string, unknown>) => void) => () => void;
+  extractThumb: (filePath: string) => Promise<{ ok: boolean; thumbUrl?: string }>;
 }
 
 declare global {

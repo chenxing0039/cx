@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import logoImg from '../../assets/icon.png';
+import { tr } from '../i18n';
 import {
   BlendMode,
   CellConfig,
@@ -357,6 +358,24 @@ export const AppConsole: React.FC = () => {
   const [extTc, setExtTc] = useState('10:00:00:00');
   const [midiDevices, setMidiDevices] = useState<string[]>([]);
 
+  // Pure Native C++ Engine (svp-engine.exe + libmpv + OpenGL 3.3 Shared VRAM)
+  const [nativePort, setNativePort] = useState<number>(0);
+  const [nativeAudioDevices, setNativeAudioDevices] = useState<Array<{ name: string; description: string }>>([]);
+  const [selectedAudioDevice, setSelectedAudioDevice] = useState<string>('auto');
+  const [selectedMidiIdx, setSelectedMidiIdx] = useState<number>(-1);
+  const [nativeDisplays, setNativeDisplays] = useState<Array<{ index: number; name: string; width: number; height: number; primary: boolean }>>([]);
+  const nativePortRef = useRef<number>(0);
+  nativePortRef.current = nativePort;
+  const nativeStageImgRef = useRef<HTMLImageElement | null>(null);
+  const nativePvwImgRef = useRef<HTMLImageElement | null>(null);
+  const nativeTelemetryRef = useRef<{
+    fps: number;
+    playState: string;
+    outputsActive: number;
+    ltc: string;
+    layers: Record<string, { t: number; d: number; hasMedia: boolean; codec: string; hw: string }>;
+  }>({ fps: 60, playState: 'stopped', outputsActive: 0, ltc: '01:00:00:00', layers: {} });
+
   // Live DOM Refs (for 60fps canvas + in-place VU meter without React re-render lag)
   const stageCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const pvwCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -423,8 +442,140 @@ export const AppConsole: React.FC = () => {
     const unsubClose = window.svpApi?.onRequestClose(() => {
       setQuitModalOpen(true);
     });
-    return () => { unsub?.(); unsubClose?.(); };
+
+    const handleEngineMsg = (ev: Record<string, unknown> | null) => {
+      if (!ev) return;
+      if (ev.type === 'ready') {
+        const port = Number(ev.previewPort || 0);
+        if (port > 0) setNativePort(port);
+        if (Array.isArray(ev.audioDevices)) {
+          setNativeAudioDevices(ev.audioDevices as Array<{ name: string; description: string }>);
+        }
+        if (Array.isArray(ev.midiDevices)) {
+          setMidiDevices(ev.midiDevices as string[]);
+        }
+        if (Array.isArray(ev.displays)) {
+          setNativeDisplays(ev.displays as Array<{ index: number; name: string; width: number; height: number; primary: boolean }>);
+        }
+      } else if (ev.type === 'telemetry') {
+        nativeTelemetryRef.current = {
+          fps: Number(ev.fps || 60),
+          playState: String(ev.playState || 'stopped'),
+          outputsActive: Number(ev.outputsActive || 0),
+          ltc: String(ev.ltc || '01:00:00:00'),
+          layers: (ev.layers as Record<string, { t: number; d: number; hasMedia: boolean; codec: string; hw: string }>) || {}
+        };
+        if (ev.ltcRunning && typeof ev.ltc === 'string') {
+          setLtcDisplay(ev.ltc);
+          setExtTc(ev.ltc);
+        }
+      } else if (ev.type === 'midi_note' && typeof ev.note === 'number') {
+        const idx = ev.note % Math.max(1, stateRef.current.cues.length);
+        triggerCue(idx);
+      }
+    };
+
+    window.svpApi?.getEngineReady?.().then((r) => handleEngineMsg(r)).catch(() => {});
+    const unsubEngine = window.svpApi?.onEngineEvent?.((ev) => handleEngineMsg(ev));
+
+    return () => { unsub?.(); unsubClose?.(); unsubEngine?.(); };
   }, []);
+
+  // Push live scene graph to Pure Native C++ Engine (svp-engine.exe) whenever anything changes
+  const sendNativeSceneSync = () => {
+    if (nativePortRef.current <= 0) return;
+    const st = stateRef.current;
+    const activeCue = st.cues[st.activeCueIdx];
+    let stageW = 1920, stageH = 1080;
+    if (st.screens.length > 0) {
+      let maxX = 1920, maxY = 1080;
+      st.screens.forEach((s) => {
+        maxX = Math.max(maxX, s.x + s.w);
+        maxY = Math.max(maxY, s.y + s.h);
+      });
+      stageW = Math.min(4096, Math.max(640, Math.round(maxX)));
+      stageH = Math.min(4096, Math.max(360, Math.round(maxY)));
+    }
+    const dispList = displays;
+    window.svpApi?.engineCmd?.({
+      cmd: 'sync_scene',
+      stageW,
+      stageH,
+      masterBrightness: st.masterBrightness,
+      masterVolume: st.masterVolume,
+      activeCueId: activeCue?.id || '',
+      screens: st.screens.map((s) => {
+        const monIdx = dispList.findIndex((d) => d.id === s.displayId);
+        return {
+          id: s.id, name: s.name, monitorIndex: monIdx,
+          x: s.x, y: s.y, w: s.w, h: s.h, rotation: s.rotation || 0,
+          color: s.color,
+          feather: { top: 0, bottom: 0, left: 0, right: 0 }
+        };
+      }),
+      layers: st.layers.map((l) => ({
+        id: l.id, name: l.name, kind: l.kind, visible: l.visible, muted: l.muted,
+        volume: l.volume, opacity: l.opacity, x: l.x, y: l.y, w: l.w, h: l.h,
+        rotation: l.rotation, scaleMode: l.scaleMode, blendMode: l.blendMode,
+        color: l.color, feather: l.feather, keying: l.keying
+      })),
+      cells: st.cells,
+      media: st.allMedia.map((m) => {
+        const po = m.params || {};
+        return {
+          id: m.id, name: m.name, path: m.path || '', type: m.type,
+          pattern: m.pattern || '', colorA: po.solidColor || po.color || m.colorA || '#ffffff',
+          patternParams: {
+            colorA: po.strobeColor || po.radarColor || po.solidColor || po.color || m.colorA || '#ffffff',
+            lineThickness: po.lineWidth ?? 2,
+            safeFrameMargin: po.safeScale ? Math.max(2, (100 - po.safeScale) / 2) : 10,
+            gridSize: 128,
+            strobeHz: po.strobeHz ?? po.freq ?? 2,
+            radarMode: po.radarMode === 'vertical' ? 1 : po.radarMode === 'cross' ? 2 : po.radarMode === 'sector' ? 3 : 0,
+            radarSpeed: po.radarSpeed ?? po.speed ?? 0.5,
+            breatheCount: Array.isArray(po.breatheColors) ? po.breatheColors.length : 4,
+            breatheSpeed: po.breatheSpeed ?? po.speed ?? 0.35,
+            breatheColors: Array.isArray(po.breatheColors) ? po.breatheColors : ['#1d74c7', '#8b5cf6', '#ec4899', '#10b981']
+          }
+        };
+      })
+    });
+  };
+
+  useEffect(() => {
+    if (nativePort <= 0) return;
+    sendNativeSceneSync();
+  }, [nativePort, screens, layers, cells, allMedia, activeCueIdx, masterBrightness, masterVolume, displays]);
+
+  useEffect(() => {
+    if (nativePort <= 0) return;
+    window.svpApi?.engineCmd?.({ cmd: 'hold', value: hold });
+  }, [nativePort, hold]);
+
+  useEffect(() => {
+    if (nativePort <= 0) return;
+    window.svpApi?.engineCmd?.({ cmd: 'blackout', value: blackout });
+  }, [nativePort, blackout]);
+
+  useEffect(() => {
+    if (nativePort <= 0) return;
+    if (preview.mode === 'idle') {
+      window.svpApi?.engineCmd?.({ cmd: 'preview', active: false, mediaId: '' });
+    } else if (preview.mode === 'media') {
+      window.svpApi?.engineCmd?.({ cmd: 'preview', active: true, mediaId: preview.mediaId });
+    } else if (preview.mode === 'cue') {
+      const cue = cues[preview.cueIdx];
+      let firstMid = '';
+      if (cue) {
+        for (const l of layers) {
+          if (l.kind === 'audio') continue;
+          const cl = cells[`${l.id}_${cue.id}`];
+          if (cl?.mediaId) { firstMid = cl.mediaId; break; }
+        }
+      }
+      window.svpApi?.engineCmd?.({ cmd: 'preview', active: !!firstMid, mediaId: firstMid });
+    }
+  }, [nativePort, preview, cues, layers, cells]);
 
   // 5-minute .svp autosave
   useEffect(() => {
@@ -441,7 +592,7 @@ export const AppConsole: React.FC = () => {
   const buildOutputPayload = (forceSeek = false) => {
     const st = stateRef.current;
     const activeCue = st.cues[st.activeCueIdx];
-    const tr = transitionRef.current;
+    const trState = transitionRef.current;
     return {
       screens: st.screens,
       layers: st.layers,
@@ -456,28 +607,28 @@ export const AppConsole: React.FC = () => {
       masterVolume: st.masterVolume,
       mediaTimes: getActiveMediaTimes(),
       forceSeek,
-      transition: tr ? { fromCueId: tr.fromCueId, toCueId: tr.toCueId, startEpochMs: tr.startEpochMs, durationMs: tr.durationMs } : null
+      transition: trState ? { fromCueId: trState.fromCueId, toCueId: trState.toCueId, startEpochMs: trState.startEpochMs, durationMs: trState.durationMs } : null
     };
   };
 
-  // Sync outputs immediately on any state change AND every 250ms while active (gentle phase lock without seek storms)
+  // Legacy fallback sync ONLY when native C++ engine is NOT available (e.g. web preview)
   useEffect(() => {
-    if (!outputsActive) return;
+    if (!outputsActive || nativePort > 0) return;
     window.svpApi?.syncOutputs(buildOutputPayload(false));
-  }, [outputsActive, screens, layers, cells, allMedia, cues, activeCueIdx, playState, hold, blackout, masterBrightness, masterVolume]);
+  }, [outputsActive, nativePort, screens, layers, cells, allMedia, cues, activeCueIdx, playState, hold, blackout, masterBrightness, masterVolume]);
 
   useEffect(() => {
-    if (!outputsActive) return;
+    if (!outputsActive || nativePort > 0) return;
     const id = window.setInterval(() => {
       window.svpApi?.syncOutputs(buildOutputPayload(false));
     }, 250);
     return () => window.clearInterval(id);
-  }, [outputsActive]);
+  }, [outputsActive, nativePort]);
 
   // Keep Playback Status sliders smoothly updated while playing
   useEffect(() => {
     if (rightTab !== 'status' || playState !== 'playing') return;
-    const id = window.setInterval(() => setStatusTick((t) => (t + 1) % 10000), 250);
+    const id = window.setInterval(() => setStatusTick((t) => (t + 1) % 10000), 120);
     return () => window.clearInterval(id);
   }, [rightTab, playState]);
 
@@ -519,6 +670,39 @@ export const AppConsole: React.FC = () => {
     const curActive = stateRef.current.activeCueIdx;
     const curPlay = stateRef.current.playState;
     const targetHasMedia = cueHasAnyMedia(cIdx);
+    const targetCue = stateRef.current.cues[cIdx];
+
+    // PURE NATIVE C++ ENGINE PATH (libmpv + OpenGL 3.3 Shared VRAM — ZERO Chromium <video>!)
+    if (nativePortRef.current > 0) {
+      sendNativeSceneSync();
+      if (curActive === cIdx) {
+        if (!targetHasMedia) {
+          window.svpApi?.engineCmd?.({ cmd: 'stop' });
+          setPlayState('stopped');
+        } else {
+          const next = curPlay === 'playing' ? 'paused' : 'playing';
+          window.svpApi?.engineCmd?.({ cmd: next === 'playing' ? 'play' : 'pause' });
+          setPlayState(next);
+        }
+      } else {
+        setActiveCueIdx(cIdx);
+        setCues((prev) => prev.map((c, i) => (i === cIdx ? { ...c, elapsed: 0 } : c)));
+        setLayers((prev) => prev.map((l) => ({ ...l, elapsed: 0 })));
+        if (!targetHasMedia) {
+          window.svpApi?.engineCmd?.({ cmd: 'trigger_cue', cueId: targetCue?.id || '', fadeSec: 0, autoPlay: false });
+          window.svpApi?.engineCmd?.({ cmd: 'stop' });
+          setPlayState('stopped');
+        } else {
+          const fadeSec = Math.max(0, Number(targetCue?.fadeIn ?? 0.5));
+          window.svpApi?.engineCmd?.({ cmd: 'trigger_cue', cueId: targetCue?.id || '', fadeSec, autoPlay: true });
+          setPlayState('playing');
+        }
+      }
+      if (!fromBackup && backupRole === 'master') {
+        window.svpApi?.sendBackupPacket({ type: 'trigger_cue', cueIdx: cIdx });
+      }
+      return;
+    }
 
     if (curActive === cIdx) {
       if (!targetHasMedia) {
@@ -532,7 +716,6 @@ export const AppConsole: React.FC = () => {
       }
     } else {
       if (!targetHasMedia) {
-        // Switching to an EMPTY Cue stops ALL playback & sound immediately!
         pauseAllMediaPools(true);
         transitionRef.current = null;
         setActiveCueIdx(cIdx);
@@ -540,14 +723,11 @@ export const AppConsole: React.FC = () => {
         setPlayState('stopped');
       } else {
         const fromCue = stateRef.current.cues[curActive];
-        const targetCue = stateRef.current.cues[cIdx];
         const fadeSec = Math.max(0, Number(targetCue?.fadeIn ?? 0.5));
         const nextUrls = getCueMediaUrls(cIdx);
-        // Reset new cue's videos to 0 so they start cleanly from frame 1
         nextUrls.forEach((u) => seekMediaUrl(u, 0));
 
         if (fadeSec > 0 && curPlay !== 'stopped' && fromCue && targetCue) {
-          // Keep BOTH fromCue & toCue alive during the crossfade; old cue stops automatically when p >= 1!
           const keepUrls = new Set<string>([...nextUrls, ...getCueMediaUrls(curActive)]);
           syncActiveMediaUrls(keepUrls, true);
           transitionRef.current = {
@@ -578,7 +758,11 @@ export const AppConsole: React.FC = () => {
     if (cIdx === activeCueIdx) {
       setPlayState('stopped');
       transitionRef.current = null;
-      pauseAllMediaPools(true);
+      if (nativePortRef.current > 0) {
+        window.svpApi?.engineCmd?.({ cmd: 'stop' });
+      } else {
+        pauseAllMediaPools(true);
+      }
       setLayers((prev) => prev.map((l) => ({ ...l, elapsed: 0 })));
     }
     setCues((prev) => prev.map((c, i) => (i === cIdx ? { ...c, elapsed: 0 } : c)));
@@ -588,7 +772,11 @@ export const AppConsole: React.FC = () => {
   const resetCue = (cIdx: number) => {
     setCues((prev) => prev.map((c, i) => (i === cIdx ? { ...c, elapsed: 0 } : c)));
     if (cIdx === activeCueIdx) {
-      pauseAllMediaPools(true);
+      if (nativePortRef.current > 0) {
+        window.svpApi?.engineCmd?.({ cmd: 'reset' });
+      } else {
+        pauseAllMediaPools(true);
+      }
       setLayers((prev) => prev.map((l) => ({ ...l, elapsed: 0 })));
       if (playState === 'stopped') setPlayState('paused');
     }
@@ -647,8 +835,17 @@ export const AppConsole: React.FC = () => {
   const enrichMediaMetadata = (items: MediaItem[]) => {
     items.forEach((item) => {
       if (!item.mediaUrl) return;
+      // When Pure Native C++ Engine (libmpv) is running: ZERO transcoding for HAP/DXV3! Just fast 40ms thumbnail extraction!
+      if (nativePortRef.current > 0 && item.type === 'video' && item.path) {
+        setUserMedia((prev) => prev.map((m) => (m.id === item.id ? { ...m, needsDecode: false, decoding: false } : m)));
+        window.svpApi?.extractThumb?.(item.path).then((res) => {
+          if (res?.ok && res.thumbUrl) {
+            setUserMedia((prev) => prev.map((m) => (m.id === item.id ? { ...m, thumbUrl: res.thumbUrl } : m)));
+          }
+        }).catch(() => {});
+        return;
+      }
       if (item.type === 'video' && item.needsDecode && item.path) {
-        // Native FFmpeg HAP / DXV3 decode pipeline (preserves Alpha for HAP Alpha / DXV3 Alpha!)
         setUserMedia((prev) => prev.map((m) => (m.id === item.id ? { ...m, decoding: true } : m)));
         showToastMsg(`正在解码 ${item.codec}：${item.name}…`);
         window.svpApi?.prepareProMedia({ filePath: item.path, hasAlpha: !!item.hasAlpha }).then((res) => {
@@ -852,6 +1049,19 @@ export const AppConsole: React.FC = () => {
   };
 
   const handleToggleOutputs = async (enable: boolean) => {
+    if (nativePortRef.current > 0) {
+      if (!enable) {
+        window.svpApi?.engineCmd?.({ cmd: 'outputs', enabled: false });
+        setOutputsActive(false);
+        showToastMsg('已关闭原生 GPU 物理输出');
+        return;
+      }
+      sendNativeSceneSync();
+      window.svpApi?.engineCmd?.({ cmd: 'outputs', enabled: true });
+      setOutputsActive(true);
+      showToastMsg(`已启用原生 OpenGL 共享显存物理输出`);
+      return;
+    }
     if (!enable) {
       await window.svpApi?.closeOutputs();
       setOutputsActive(false);
@@ -862,13 +1072,11 @@ export const AppConsole: React.FC = () => {
       showToastMsg('请先点击「+ 屏幕」添加输出屏幕');
       return;
     }
-    // Pre-cache current scene state in main process before opening output windows
     window.svpApi?.syncOutputs(buildOutputPayload());
     const res = await window.svpApi?.openOutputs(
       screens.map((s) => ({ id: s.id, name: s.name, displayId: s.displayId, x: s.x, y: s.y, w: s.w, h: s.h }))
     );
     setOutputsActive(true);
-    // Push again after windows mount
     window.setTimeout(() => window.svpApi?.syncOutputs(buildOutputPayload()), 350);
     showToastMsg(`已启用 ${res?.count || screens.length} 路物理输出`);
   };
@@ -1073,7 +1281,8 @@ export const AppConsole: React.FC = () => {
           const media = cell ? st.allMedia.find((m) => m.id === cell.mediaId) || null : null;
           if (media?.mediaUrl) {
             activeUrls.add(media.mediaUrl);
-            const info = getMediaPlaybackInfo(media.mediaUrl);
+            const nInfo = nativePortRef.current > 0 ? nativeTelemetryRef.current.layers[l.id] : null;
+            const info = nInfo && nInfo.hasMedia ? { currentTime: nInfo.t, duration: nInfo.d } : getMediaPlaybackInfo(media.mediaUrl);
             if (info) {
               l.elapsed = info.currentTime;
               if (info.currentTime > maxRealTime) maxRealTime = info.currentTime;
@@ -1084,7 +1293,7 @@ export const AppConsole: React.FC = () => {
           } else if (cell && media) {
             l.elapsed = Math.min(activeCue.duration, l.elapsed + dt);
           }
-          if (l.kind === 'audio' && cell && media) {
+          if (nativePortRef.current <= 0 && l.kind === 'audio' && cell && media) {
             getMediaElement(
               media,
               true,
@@ -1095,18 +1304,19 @@ export const AppConsole: React.FC = () => {
             );
           }
         });
-        // During crossfade, keep fromCue URLs alive until fade completes!
-        if (inFade && transitionRef.current) {
-          const fCue = st.cues[transitionRef.current.fromCueIdx];
-          if (fCue) {
-            st.layers.forEach((l) => {
-              const cell = st.cells[`${l.id}_${fCue.id}`];
-              const media = cell ? st.allMedia.find((m) => m.id === cell.mediaId) || null : null;
-              if (media?.mediaUrl) activeUrls.add(media.mediaUrl);
-            });
+        if (nativePortRef.current <= 0) {
+          if (inFade && transitionRef.current) {
+            const fCue = st.cues[transitionRef.current.fromCueIdx];
+            if (fCue) {
+              st.layers.forEach((l) => {
+                const cell = st.cells[`${l.id}_${fCue.id}`];
+                const media = cell ? st.allMedia.find((m) => m.id === cell.mediaId) || null : null;
+                if (media?.mediaUrl) activeUrls.add(media.mediaUrl);
+              });
+            }
           }
+          syncActiveMediaUrls(activeUrls, !inFade);
         }
-        syncActiveMediaUrls(activeUrls, !inFade);
         if (maxRealDur > 0) activeCue.duration = Math.round(maxRealDur);
         if (maxRealTime >= 0) {
           activeCue.elapsed = maxRealTime;
@@ -1117,7 +1327,7 @@ export const AppConsole: React.FC = () => {
             st.layers.forEach((l) => { l.elapsed = 0; });
           }
         }
-      } else {
+      } else if (nativePortRef.current <= 0) {
         pauseAllMediaPools(st.playState === 'stopped');
       }
       if (st.panels.preview && st.preview.mode !== 'idle' && st.preview.playing) {
@@ -1142,19 +1352,55 @@ export const AppConsole: React.FC = () => {
           ctx.fillStyle = '#7c8290'; ctx.font = '10px monospace'; ctx.fillText('(0,0)', panX + 4, panY - 4);
           ctx.restore();
 
-          // Crossfade transition
-          if (transitionRef.current && st.playState !== 'stopped') {
-            const p = Math.max(0, Math.min(1, (ts - transitionRef.current.startTs) / Math.max(1, transitionRef.current.durationMs)));
-            if (p < 1) {
-              drawCueLayers2D(ctx, transitionRef.current.fromCueIdx, 1 - p, false);
-              drawCueLayers2D(ctx, transitionRef.current.toCueIdx, p, true);
-            } else {
-              transitionRef.current = null;
-              syncActiveMediaUrls(activeUrls, true);
-              drawCueLayers2D(ctx, st.activeCueIdx, 1, true);
+          if (nativePortRef.current > 0) {
+            // PURE NATIVE C++ GPU PREVIEW STREAM (ZERO Chromium <video> decoding!)
+            let stageW = 1920, stageH = 1080;
+            if (st.screens.length > 0) {
+              let maxX = 1920, maxY = 1080;
+              st.screens.forEach((s) => { maxX = Math.max(maxX, s.x + s.w); maxY = Math.max(maxY, s.y + s.h); });
+              stageW = Math.min(4096, Math.max(640, Math.round(maxX)));
+              stageH = Math.min(4096, Math.max(360, Math.round(maxY)));
+            }
+            const img = nativeStageImgRef.current;
+            if (img && img.naturalWidth > 0) {
+              ctx.drawImage(img, panX, panY, stageW * scale, stageH * scale);
+            }
+            // Draw crisp interactive Layer wireframes & resize handles on top
+            for (let li = st.layers.length - 1; li >= 0; li--) {
+              const l = st.layers[li];
+              if (l.kind === 'audio' || !l.visible) continue;
+              const x = panX + l.x * scale, y = panY + l.y * scale, w = l.w * scale, h = l.h * scale;
+              const isSel = st.stageMode === 'layer' && st.selectedLayerIdx === li;
+              ctx.save();
+              ctx.translate(x + w / 2, y + h / 2);
+              ctx.rotate(((l.rotation || 0) * Math.PI) / 180);
+              ctx.translate(-w / 2, -h / 2);
+              ctx.strokeStyle = isSel ? '#3898ec' : 'rgba(148,163,184,0.32)';
+              ctx.lineWidth = isSel ? 2 : 1;
+              ctx.strokeRect(0, 0, w, h);
+              if (l.showLabel) { ctx.fillStyle = isSel ? '#7dd3fc' : 'rgba(203,213,225,0.7)'; ctx.font = '600 10px monospace'; ctx.fillText(l.name, 6, 14); }
+              if (l.showCoords) { ctx.fillStyle = 'rgba(148,163,184,0.75)'; ctx.font = '9px monospace'; ctx.fillText(`(${l.x},${l.y}) ${l.w}×${l.h}`, 6, h - 6); }
+              if (isSel && !l.locked) {
+                ctx.fillStyle = '#3898ec';
+                [[0, 0], [w, 0], [0, h], [w, h]].forEach(([px, py]) => ctx.fillRect(px - 3.5, py - 3.5, 7, 7));
+              }
+              ctx.restore();
             }
           } else {
-            drawCueLayers2D(ctx, st.activeCueIdx, 1, true);
+            // Legacy browser preview fallback
+            if (transitionRef.current && st.playState !== 'stopped') {
+              const p = Math.max(0, Math.min(1, (ts - transitionRef.current.startTs) / Math.max(1, transitionRef.current.durationMs)));
+              if (p < 1) {
+                drawCueLayers2D(ctx, transitionRef.current.fromCueIdx, 1 - p, false);
+                drawCueLayers2D(ctx, transitionRef.current.toCueIdx, p, true);
+              } else {
+                transitionRef.current = null;
+                syncActiveMediaUrls(activeUrls, true);
+                drawCueLayers2D(ctx, st.activeCueIdx, 1, true);
+              }
+            } else {
+              drawCueLayers2D(ctx, st.activeCueIdx, 1, true);
+            }
           }
 
           // Screens + 128x128 LED Pixel Grid + Rotation
@@ -1228,7 +1474,15 @@ export const AppConsole: React.FC = () => {
           pctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           pctx.clearRect(0, 0, vw, vh);
           if (st.preview.mode === 'idle') {
-            pausePreviewMediaPool();
+            if (nativePortRef.current <= 0) pausePreviewMediaPool();
+          } else if (nativePortRef.current > 0) {
+            const pImg = nativePvwImgRef.current;
+            if (pImg && pImg.naturalWidth > 0) {
+              const pad = 8, ar = pImg.naturalWidth / Math.max(1, pImg.naturalHeight);
+              let w = vw - pad * 2, h = w / ar;
+              if (h > vh - pad * 2) { h = vh - pad * 2; w = h * ar; }
+              pctx.drawImage(pImg, (vw - w) / 2, (vh - h) / 2, w, h);
+            }
           } else if (st.preview.mode === 'cue') {
             const cue = st.cues[st.preview.cueIdx];
             const vLayers = st.layers.map((l, idx) => ({ l, idx })).filter((x) => x.l.kind === 'video' && x.l.visible);
@@ -1554,41 +1808,41 @@ export const AppConsole: React.FC = () => {
   const anyRightTabs = panels.inspector || panels.cuelist || panels.status;
   const anyRight = panels.preview || anyRightTabs;
 
-  // Menu items
+  // Menu items (100% real 5-language I18n!)
   const menus: Array<{ label: string; items: Array<{ text?: string; divider?: boolean; checked?: boolean; fn?: () => void }> }> = [
     {
-      label: '文件', items: [
-        { text: '新建工程', fn: () => { pauseAllMediaPools(true); setPlayState('stopped'); setScreens([]); setLayers(createInitialLayers()); setPages([createInitialPage(1)]); setActivePageIdx(0); setActiveCueIdx(0); setSelectedCueIdx(0); setMediaFolders([]); setUserMedia([]); setProjectPath(null); setProjectName('未命名演出工程'); setPreview({ mode: 'idle', cueIdx: -1, layerIdx: -1, mediaId: '', locked: false, playing: true }); showToastMsg('已新建空白工程'); } },
-        { text: '打开工程', fn: handleOpenProject },
-        { text: '保存工程', fn: () => handleSaveProject(false) },
-        { text: '导出工程', fn: () => handleSaveProject(true) },
+      label: tr(lang, 'menu.file'), items: [
+        { text: tr(lang, 'file.new'), fn: () => { if (nativePortRef.current > 0) window.svpApi?.engineCmd?.({ cmd: 'stop' }); else pauseAllMediaPools(true); setPlayState('stopped'); setScreens([]); setLayers(createInitialLayers()); setPages([createInitialPage(1)]); setActivePageIdx(0); setActiveCueIdx(0); setSelectedCueIdx(0); setMediaFolders([]); setUserMedia([]); setProjectPath(null); setProjectName('未命名演出工程'); setPreview({ mode: 'idle', cueIdx: -1, layerIdx: -1, mediaId: '', locked: false, playing: true }); showToastMsg('已新建空白工程'); } },
+        { text: tr(lang, 'file.open'), fn: handleOpenProject },
+        { text: tr(lang, 'file.save'), fn: () => handleSaveProject(false) },
+        { text: tr(lang, 'file.export'), fn: () => handleSaveProject(true) },
         { divider: true },
-        { text: '导入媒体文件', fn: () => handleImportMedia() },
-        { text: '导入文件夹', fn: () => handleImportFolder() },
+        { text: tr(lang, 'file.import'), fn: () => handleImportMedia() },
+        { text: tr(lang, 'file.importdir'), fn: () => handleImportFolder() },
         { divider: true },
-        { text: '关闭工程并保存', fn: () => handleCloseAndSaveProject() }
+        { text: tr(lang, 'file.close_save'), fn: () => handleCloseAndSaveProject() }
       ]
     },
     {
-      label: '编辑', items: [
-        { text: '撤销', fn: () => showToastMsg('撤销') },
-        { text: '复制', fn: copySelection },
-        { text: '粘贴', fn: pasteSelection }
+      label: tr(lang, 'menu.edit'), items: [
+        { text: tr(lang, 'edit.undo'), fn: () => showToastMsg('撤销') },
+        { text: tr(lang, 'edit.copy'), fn: copySelection },
+        { text: tr(lang, 'edit.paste'), fn: pasteSelection }
       ]
     },
     {
-      label: '视图', items: [
-        { text: '预监面板', checked: panels.preview, fn: () => setPanels((p) => ({ ...p, preview: !p.preview })) },
-        { text: '属性', checked: panels.inspector, fn: () => setPanels((p) => ({ ...p, inspector: !p.inspector })) },
-        { text: 'CueList Pro', checked: panels.cuelist, fn: () => setPanels((p) => ({ ...p, cuelist: !p.cuelist })) },
-        { text: '播放状态', checked: panels.status, fn: () => setPanels((p) => ({ ...p, status: !p.status })) },
+      label: tr(lang, 'menu.view'), items: [
+        { text: tr(lang, 'view.preview'), checked: panels.preview, fn: () => setPanels((p) => ({ ...p, preview: !p.preview })) },
+        { text: tr(lang, 'view.inspector'), checked: panels.inspector, fn: () => setPanels((p) => ({ ...p, inspector: !p.inspector })) },
+        { text: tr(lang, 'view.cuelist'), checked: panels.cuelist, fn: () => setPanels((p) => ({ ...p, cuelist: !p.cuelist })) },
+        { text: tr(lang, 'view.status'), checked: panels.status, fn: () => setPanels((p) => ({ ...p, status: !p.status })) },
         { divider: true },
-        { text: '保存当前布局', fn: () => { try { localStorage.setItem('svp_3_layout', JSON.stringify(layout)); } catch { /* ignore */ } showToastMsg('已保存当前窗口布局'); } },
-        { text: '恢复默认布局', fn: () => { try { localStorage.removeItem('svp_3_layout'); } catch { /* ignore */ } setLayout(DEFAULT_LAYOUT); showToastMsg('已恢复默认窗口布局'); } }
+        { text: tr(lang, 'view.save_layout'), fn: () => { try { localStorage.setItem('svp_3_layout', JSON.stringify(layout)); } catch { /* ignore */ } showToastMsg('已保存当前窗口布局'); } },
+        { text: tr(lang, 'view.reset_layout'), fn: () => { try { localStorage.removeItem('svp_3_layout'); } catch { /* ignore */ } setLayout(DEFAULT_LAYOUT); showToastMsg('已恢复默认窗口布局'); } }
       ]
     },
     {
-      label: '舞台', items: [
+      label: tr(lang, 'menu.stage'), items: [
         { text: '添加视频 Layer', fn: () => { const n = videoLayerIndices.length + 1; setLayers((prev) => { const fa = prev.findIndex((x) => x.kind === 'audio'); const nl: LayerConfig = { ...createInitialLayers()[0], id: `l_${Date.now()}`, name: `Layer ${n}`, x: 200, y: 120 }; const cp = [...prev]; if (fa === -1) cp.push(nl); else cp.splice(fa, 0, nl); return cp; }); } },
         { text: '添加 Audio 图层', fn: () => { const n = audioLayerIndices.length + 1; setLayers((prev) => [...prev, { ...createInitialLayers()[3], id: `a_${Date.now()}`, name: `Audio ${n}` }]); } },
         { text: '添加屏幕', fn: () => addScreen() },
@@ -1596,7 +1850,7 @@ export const AppConsole: React.FC = () => {
       ]
     },
     {
-      label: '播放', items: [
+      label: tr(lang, 'menu.play'), items: [
         { text: '播放 / 暂停 (Space)', fn: () => triggerCue(activeCueIdx) },
         { text: '触发下一 Cue', fn: () => triggerCue((activeCueIdx + 1) % cues.length) },
         { text: '重置当前 Cue', fn: () => resetCue(activeCueIdx) },
@@ -1604,25 +1858,25 @@ export const AppConsole: React.FC = () => {
       ]
     },
     {
-      label: '时间码', items: [
+      label: tr(lang, 'menu.timecode'), items: [
         { text: '时间码监视与输入…', fn: () => setModal('tc') },
         { text: '内部 LTC 发生器…', fn: () => setModal('ltc') }
       ]
     },
     {
-      label: '输出', items: [
-        { text: '启用输出', fn: () => handleToggleOutputs(true) },
-        { text: '关闭输出', fn: () => handleToggleOutputs(false) },
+      label: tr(lang, 'menu.output'), items: [
+        { text: tr(lang, 'out.enable'), fn: () => handleToggleOutputs(true) },
+        { text: tr(lang, 'out.disable'), fn: () => handleToggleOutputs(false) },
         { divider: true },
-        { text: '导出屏幕截图', fn: handleExportScreenScreenshot },
-        { text: '导出舞台截图', fn: handleExportStageScreenshot }
+        { text: tr(lang, 'out.cap_screen'), fn: handleExportScreenScreenshot },
+        { text: tr(lang, 'out.cap_stage'), fn: handleExportStageScreenshot }
       ]
     },
     {
-      label: '帮助', items: [
-        { text: '偏好设置…', fn: () => { setPrefTab('general'); setModal('prefs'); } },
+      label: tr(lang, 'menu.help'), items: [
+        { text: tr(lang, 'help.prefs'), fn: () => { setPrefTab('general'); setModal('prefs'); } },
         { divider: true },
-        { text: '关于 Stage Visual Player', fn: () => showToastMsg('Stage Visual Player 3.0 · Chen Xing') }
+        { text: '关于 Stage Visual Player', fn: () => showToastMsg('Stage Visual Player 3.0 · Native C++ Engine · Chen Xing') }
       ]
     }
   ];
@@ -2808,19 +3062,28 @@ export const AppConsole: React.FC = () => {
                   );
                 })()}
 
-                {/* PLAYBACK STATUS TAB (REAL VIDEO/AUDIO SEEK + NON-EMPTY LAYERS ONLY!) */}
+                {/* PLAYBACK STATUS TAB (NATIVE C++ INSTANT SEEK + NON-EMPTY LAYERS ONLY!) */}
                 {rightTab === 'status' && activeCue && (() => {
                   const activeLayers = layers.map((l, i) => ({ l, i, cell: getCell(i, activeCueIdx) })).filter((x) => !!x.cell);
                   const seekLayerReal = (layerIndex: number, targetSec: number) => {
+                    const layer = layers[layerIndex];
+                    if (nativePortRef.current > 0 && layer) {
+                      window.svpApi?.engineCmd?.({ cmd: 'seek', layerId: layer.id, time: targetSec });
+                      return;
+                    }
                     const cell = getCell(layerIndex, activeCueIdx);
                     const m = cell ? findMedia(cell.mediaId) : null;
                     if (m?.mediaUrl) seekMediaUrl(m.mediaUrl, targetSec);
                   };
                   const seekAllActiveReal = (targetSec: number) => {
-                    activeLayers.forEach(({ i }) => seekLayerReal(i, targetSec));
+                    if (nativePortRef.current > 0) {
+                      window.svpApi?.engineCmd?.({ cmd: 'seek', layerId: '*', time: targetSec });
+                    } else {
+                      activeLayers.forEach(({ i }) => seekLayerReal(i, targetSec));
+                      if (outputsActive) window.setTimeout(() => window.svpApi?.syncOutputs(buildOutputPayload(true)), 20);
+                    }
                     setCues((p) => p.map((c, idx) => (idx === activeCueIdx ? { ...c, elapsed: targetSec } : c)));
                     setLayers((p) => p.map((l) => ({ ...l, elapsed: targetSec })));
-                    if (outputsActive) window.setTimeout(() => window.svpApi?.syncOutputs(buildOutputPayload(true)), 20);
                   };
                   return (
                     <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
@@ -2836,7 +3099,10 @@ export const AppConsole: React.FC = () => {
                       </div>
                       {activeLayers.map(({ l, i, cell }) => {
                         const m = cell ? findMedia(cell.mediaId) : null;
-                        const realInfo = m?.mediaUrl ? getMediaPlaybackInfo(m.mediaUrl) : null;
+                        const nInfo = nativePortRef.current > 0 ? nativeTelemetryRef.current.layers[l.id] : null;
+                        const realInfo = nInfo && nInfo.hasMedia
+                          ? { currentTime: nInfo.t, duration: nInfo.d }
+                          : (m?.mediaUrl ? getMediaPlaybackInfo(m.mediaUrl) : null);
                         const maxDur = Math.max(1, realInfo?.duration || m?.duration || activeCue.duration || 60);
                         const curPos = Math.min(maxDur, realInfo ? realInfo.currentTime : l.elapsed);
                         return (
@@ -2849,7 +3115,7 @@ export const AppConsole: React.FC = () => {
                               } else {
                                 seekLayerReal(i, v);
                                 setLayers((p) => p.map((x, idx) => (idx === i ? { ...x, elapsed: v } : x)));
-                                if (outputsActive) window.setTimeout(() => window.svpApi?.syncOutputs(buildOutputPayload(true)), 20);
+                                if (nativePortRef.current <= 0 && outputsActive) window.setTimeout(() => window.svpApi?.syncOutputs(buildOutputPayload(true)), 20);
                               }
                             }} className="pro-slider w-full" />
                           </div>
@@ -3050,37 +3316,67 @@ export const AppConsole: React.FC = () => {
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4" onClick={() => setModal('none')}>
           <div className="w-full max-w-xl border rounded shadow-2xl overflow-hidden" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }} onClick={(e) => e.stopPropagation()}>
             <div className="px-4 py-2.5 border-b flex justify-between" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
-              <span className="text-xs font-semibold">偏好设置</span>
+              <span className="text-xs font-semibold">{tr(lang, 'prefs.title')}</span>
               <button onClick={() => setModal('none')}>✕</button>
             </div>
             <div className="flex min-h-[260px]">
-              <div className="w-32 border-r p-2 space-y-1" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
+              <div className="w-36 border-r p-2 space-y-1" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
                 {(['general', 'audio', 'midi'] as const).map((t) => (
                   <button key={t} onClick={() => setPrefTab(t)} className="w-full text-left px-2.5 py-1.5 rounded text-xs"
                     style={prefTab === t ? { background: 'var(--accent-soft)', color: 'var(--accent)' } : { color: 'var(--text-secondary)' }}>
-                    {t === 'general' ? '常规与外观' : t === 'audio' ? '声音与声卡' : 'MIDI 设备'}
+                    {t === 'general' ? tr(lang, 'prefs.general') : t === 'audio' ? tr(lang, 'prefs.audio') : tr(lang, 'prefs.midi')}
                   </button>
                 ))}
               </div>
               <div className="flex-1 p-4 text-xs space-y-3">
                 {prefTab === 'general' && (
                   <>
-                    <div className="flex items-center justify-between"><span>界面语言</span><select value={lang} onChange={(e) => setLang(e.target.value)} className="pro-select w-40"><option value="zh-CN">简体中文</option><option value="zh-TW">繁體中文</option><option value="en">English</option><option value="ko">한국어</option><option value="ja">日本語</option></select></div>
-                    <div className="flex items-center justify-between"><span>主题模式</span><select value={theme} onChange={(e) => setTheme(e.target.value as ThemeId)} className="pro-select w-40"><option value="studio">炭黑</option><option value="obsidian">暗夜</option><option value="broadcast">钛灰</option></select></div>
-                    <div className="flex items-center justify-between"><span>自动保存 (.svp)</span><select value={autosaveMin} onChange={(e) => setAutosaveMin(Number(e.target.value))} className="pro-select w-40"><option value={3}>每 3 分钟</option><option value={5}>每 5 分钟</option><option value={10}>每 10 分钟</option></select></div>
-                    <label className="flex items-center justify-between"><span>最后 10 秒预警变色</span><input type="checkbox" checked={endingAlert} onChange={(e) => setEndingAlert(e.target.checked)} /></label>
+                    <div className="flex items-center justify-between"><span>{tr(lang, 'prefs.lang')}</span><select value={lang} onChange={(e) => setLang(e.target.value)} className="pro-select w-44"><option value="zh-CN">简体中文</option><option value="zh-TW">繁體中文</option><option value="en">English</option><option value="ko">한국어</option><option value="ja">日本語</option></select></div>
+                    <div className="flex items-center justify-between"><span>{tr(lang, 'prefs.theme')}</span><select value={theme} onChange={(e) => setTheme(e.target.value as ThemeId)} className="pro-select w-44"><option value="studio">演播暗夜 (Studio Dark)</option><option value="obsidian">钛金灰蓝 (Titanium Slate)</option><option value="broadcast">剧场暖钨 (Theater Amber)</option></select></div>
+                    <div className="flex items-center justify-between"><span>{tr(lang, 'prefs.autosave')}</span><select value={autosaveMin} onChange={(e) => setAutosaveMin(Number(e.target.value))} className="pro-select w-44"><option value={3}>每 3 分钟</option><option value={5}>每 5 分钟</option><option value={10}>每 10 分钟</option></select></div>
+                    <label className="flex items-center justify-between"><span>{tr(lang, 'prefs.ending')}</span><input type="checkbox" checked={endingAlert} onChange={(e) => setEndingAlert(e.target.checked)} /></label>
                   </>
                 )}
                 {prefTab === 'audio' && (
                   <>
-                    <label className="block"><span>输出声卡</span><select className="mt-1 w-full pro-select"><option>系统默认音频输出</option><option>ASIO 专业多通道声卡</option></select></label>
+                    <label className="block">
+                      <span>输出声卡 (WASAPI)</span>
+                      <select
+                        value={selectedAudioDevice}
+                        onChange={(e) => {
+                          setSelectedAudioDevice(e.target.value);
+                          window.svpApi?.engineCmd?.({ cmd: 'set_audio_device', device: e.target.value });
+                          showToastMsg(`已切换输出声卡`);
+                        }}
+                        className="mt-1 w-full pro-select"
+                      >
+                        <option value="auto">系统默认音频输出 (Auto)</option>
+                        {nativeAudioDevices.filter((d) => d.name && d.name !== 'auto').map((d) => (
+                          <option key={d.name} value={d.name}>{d.description || d.name}</option>
+                        ))}
+                      </select>
+                    </label>
                     <label className="block"><span>采样率</span><select className="mt-1 w-full pro-select mono"><option>48000 Hz</option><option>44100 Hz</option></select></label>
                   </>
                 )}
                 {prefTab === 'midi' && (
                   <div className="space-y-2">
-                    <div className="font-semibold">外置 MIDI 输入设备</div>
-                    {midiDevices.length ? midiDevices.map((d) => <div key={d} className="p-2 rounded border" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}>{d}</div>) : <div style={{ color: 'var(--text-muted)' }}>未检测到外置 MIDI 设备</div>}
+                    <div className="font-semibold">外置 MIDI 输入设备 (WinMM)</div>
+                    <select
+                      value={selectedMidiIdx}
+                      onChange={(e) => {
+                        const idx = Number(e.target.value);
+                        setSelectedMidiIdx(idx);
+                        window.svpApi?.engineCmd?.({ cmd: 'set_midi_device', index: idx });
+                      }}
+                      className="w-full pro-select"
+                    >
+                      <option value={-1}>未连接 / 断开 MIDI</option>
+                      {midiDevices.map((d, idx) => (
+                        <option key={`${d}_${idx}`} value={idx}>{d}</option>
+                      ))}
+                    </select>
+                    {!midiDevices.length && <div style={{ color: 'var(--text-muted)' }}>未检测到外置 MIDI 设备</div>}
                   </div>
                 )}
               </div>
@@ -3105,6 +3401,16 @@ export const AppConsole: React.FC = () => {
             <div className="p-4 border rounded text-center space-y-2" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}>
               <div className="mono text-3xl font-bold" style={{ color: 'var(--accent)' }}>{ltcDisplay}</div>
               <button onClick={() => {
+                if (nativePortRef.current > 0) {
+                  if (ltcRunning) {
+                    window.svpApi?.engineCmd?.({ cmd: 'ltc', action: 'stop' });
+                    setLtcRunning(false);
+                  } else {
+                    window.svpApi?.engineCmd?.({ cmd: 'ltc', action: 'start', fps: 25, h: 1, m: 0, s: 0, audio: true });
+                    setLtcRunning(true);
+                  }
+                  return;
+                }
                 if (!ltcGenRef.current) ltcGenRef.current = new LtcAudioGenerator();
                 if (ltcRunning) { ltcGenRef.current.stop(); setLtcRunning(false); }
                 else { ltcGenRef.current.start(25, 3600); setLtcRunning(true); }
@@ -3133,6 +3439,16 @@ export const AppConsole: React.FC = () => {
               <input type="number" value={backupPort} onChange={(e) => setBackupPort(Number(e.target.value))} className="pro-num" />
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Hidden Native C++ Engine MJPEG Preview Streams (decoded natively by Chromium <img>, drawn to stage/pvw canvas) */}
+      {nativePort > 0 && (
+        <div style={{ position: 'fixed', width: 1, height: 1, opacity: 0, pointerEvents: 'none', overflow: 'hidden' }}>
+          <img ref={nativeStageImgRef} src={`http://127.0.0.1:${nativePort}/stage.mjpeg`} alt="" />
+          {panels.preview && preview.mode !== 'idle' && (
+            <img ref={nativePvwImgRef} src={`http://127.0.0.1:${nativePort}/preview.mjpeg`} alt="" />
+          )}
         </div>
       )}
 

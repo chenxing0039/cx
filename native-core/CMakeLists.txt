@@ -98,3 +98,43 @@ if(WIN32)
     set_target_properties(StageVisualPlayer PROPERTIES LINK_FLAGS "/ENTRY:mainCRTStartup")
   endif()
 endif()
+
+# 3b. stb (for stb_image_write.h JPEG preview encoding)
+FetchContent_Declare(
+  stb
+  GIT_REPOSITORY https://github.com/nothings/stb.git
+  GIT_TAG master
+  GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(stb)
+
+# 5. Headless Native Background Engine (svp-engine.exe) for Hybrid Pro Console
+add_executable(svp-engine
+  src/engine_main.cpp
+  src/gl_loader.cpp
+  src/mpv_bridge.cpp
+  src/layer_player.cpp
+  src/test_patterns.cpp
+  src/compositor.cpp
+  src/output_manager.cpp
+  src/hardware_io.cpp
+  src/preview_server.cpp
+)
+target_include_directories(svp-engine PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${CMAKE_CURRENT_SOURCE_DIR}/third_party
+  ${stb_SOURCE_DIR}
+)
+target_link_libraries(svp-engine PRIVATE
+  glfw
+  nlohmann_json::nlohmann_json
+  OpenGL::GL
+)
+if(WIN32)
+  target_link_libraries(svp-engine PRIVATE winmm ws2_32)
+  target_compile_definitions(svp-engine PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
+  if(MSVC)
+    target_compile_options(svp-engine PRIVATE /utf-8 /W3)
+  endif()
+endif()
+

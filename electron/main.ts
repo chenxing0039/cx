@@ -3,7 +3,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import * as dgram from 'dgram';
 import * as crypto from 'crypto';
-import { execFile } from 'child_process';
+import { execFile, spawn, ChildProcess } from 'child_process';
 import { pathToFileURL } from 'url';
 
 // Ensure video playback in secondary output windows is never blocked by Chromium autoplay policy
@@ -65,6 +65,76 @@ const outputWindows = new Map<string, BrowserWindow>();
 let lastOutputState: unknown = null;
 let udpSocket: dgram.Socket | null = null;
 let backupConfig = { role: 'off' as 'master' | 'backup' | 'off', targetIp: '192.168.10.22', port: 9420 };
+
+// Pure Native C++ GPU Engine background child process (svp-engine.exe + libmpv-2.dll)
+let nativeEngineProc: ChildProcess | null = null;
+let nativeEngineReady: Record<string, unknown> | null = null;
+let nativeStdoutBuf = '';
+
+function resolveEngineBinary(): string | null {
+  const exeName = process.platform === 'win32' ? 'svp-engine.exe' : 'svp-engine';
+  const candidates = [
+    path.join(process.resourcesPath || '', 'engine', exeName),
+    path.join(__dirname, '..', 'resources', 'engine', exeName),
+    path.join(__dirname, '..', 'native-core', 'build', 'Release', exeName),
+    path.join(__dirname, '..', 'native-core', 'build', exeName)
+  ];
+  for (const p of candidates) {
+    if (p && fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+function startNativeEngineProcess() {
+  if (nativeEngineProc && !nativeEngineProc.killed) return;
+  const bin = resolveEngineBinary();
+  if (!bin) return;
+  const cwd = path.dirname(bin);
+  nativeEngineProc = spawn(bin, [], {
+    cwd,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true
+  });
+  nativeStdoutBuf = '';
+  nativeEngineProc.stdout?.on('data', (chunk: Buffer) => {
+    nativeStdoutBuf += chunk.toString('utf8');
+    let nl = nativeStdoutBuf.indexOf('\n');
+    while (nl !== -1) {
+      const line = nativeStdoutBuf.slice(0, nl).trim();
+      nativeStdoutBuf = nativeStdoutBuf.slice(nl + 1);
+      if (line) {
+        try {
+          const msg = JSON.parse(line) as Record<string, unknown>;
+          if (msg.type === 'ready') nativeEngineReady = msg;
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('svp:engine-event', msg);
+          }
+        } catch { /* ignore non-JSON line */ }
+      }
+      nl = nativeStdoutBuf.indexOf('\n');
+    }
+  });
+  nativeEngineProc.on('exit', () => {
+    nativeEngineProc = null;
+  });
+}
+
+function sendNativeEngineCmd(cmd: Record<string, unknown>) {
+  if (!nativeEngineProc || !nativeEngineProc.stdin || nativeEngineProc.stdin.destroyed) return;
+  try {
+    nativeEngineProc.stdin.write(JSON.stringify(cmd) + '\n');
+  } catch { /* ignore */ }
+}
+
+function stopNativeEngineProcess() {
+  if (!nativeEngineProc) return;
+  sendNativeEngineCmd({ cmd: 'quit' });
+  const proc = nativeEngineProc;
+  nativeEngineProc = null;
+  setTimeout(() => {
+    try { if (!proc.killed) proc.kill(); } catch { /* ignore */ }
+  }, 300);
+}
 
 const isDev = !app.isPackaged && process.env.NODE_ENV !== 'production';
 
@@ -210,6 +280,7 @@ function sendBackupPacket(packet: Record<string, unknown>) {
 
 app.whenReady().then(() => {
   loadNativeEngine();
+  startNativeEngineProcess();
 
   // Register custom svp-media:// protocol with full HTTP Range streaming support
   if (typeof protocol.handle === 'function') {
@@ -546,9 +617,41 @@ ipcMain.handle('svp:win-close', () => {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
 });
 
+ipcMain.on('svp:engine-cmd', (_e, cmd: Record<string, unknown>) => {
+  if (!nativeEngineProc) startNativeEngineProcess();
+  sendNativeEngineCmd(cmd);
+});
+
+ipcMain.handle('svp:engine-ready', () => {
+  if (!nativeEngineProc) startNativeEngineProcess();
+  return nativeEngineReady;
+});
+
+ipcMain.handle('svp:extract-thumb', async (_e, filePath: string) => {
+  const ffmpeg = getFfmpegBinary();
+  if (!ffmpeg || !filePath || !fs.existsSync(filePath)) return { ok: false };
+  try {
+    const st = fs.statSync(filePath);
+    const hash = crypto.createHash('md5').update(`thumb|${filePath}|${st.size}|${st.mtimeMs}`).digest('hex');
+    const cacheDir = path.join(app.getPath('userData'), 'thumb-cache');
+    fs.mkdirSync(cacheDir, { recursive: true });
+    const thumbFile = path.join(cacheDir, `${hash}.jpg`);
+    if (!fs.existsSync(thumbFile)) {
+      await new Promise<void>((resolve) => {
+        execFile(ffmpeg, ['-y', '-ss', '0.5', '-i', filePath, '-vframes', '1', '-vf', 'scale=160:-1', thumbFile], { windowsHide: true }, () => resolve());
+      });
+    }
+    if (fs.existsSync(thumbFile)) {
+      return { ok: true, thumbUrl: `svp-media://${encodeURIComponent(thumbFile)}` };
+    }
+  } catch { /* ignore */ }
+  return { ok: false };
+});
+
 ipcMain.handle('svp:confirm-quit', () => {
   allowQuit = true;
   closeAllOutputWindows();
+  stopNativeEngineProcess();
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
   else app.quit();
 });

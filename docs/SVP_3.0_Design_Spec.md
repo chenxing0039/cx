@@ -310,3 +310,18 @@
    - 独立静音预监窗口（仅点击 Cue 或单元格 `[预]` 按钮时显示，100% 静音）。
 4. **真实硬件 IO (`hardware_io.cpp`)**：真实 Windows WASAPI 声卡路由（`libmpv audio-device`）、真实 WinMM MIDI 设备监听触发 Cue、真实 48kHz SMPTE LTC 双相标记音频发生器与时码触发、真实 Winsock2 UDP 主备联机。
 5. **完整播控交互与工程读写 (`ui_panels.cpp` / `project_io.cpp`)**：顶部放大菜单栏 + 可拖动倒计时 + 演出锁 + HOLD/BLACKOUT；媒体库文件夹管理/拖拽导入/资源管理器定位/未使用素材清理；Run Show 多页面矩阵/单元格进度条（10s 黄 5s 红）/拖拽移动与替换/Ctrl+C&V；CueList Pro（GO 前置 + ON AIR/NEXT）；真实 `.svp` 工程保存打开、5 分钟自动保存与三按钮退出确认弹窗；嵌入正式 Logo 图标并打包为 Windows NSIS 安装程序（`StageVisualPlayer-3.0.0-Native-Setup-x64.exe`）。
+
+## 23. 合体架构升级：高颜值 SVP 3.0 专业控台前端 + 纯原生 C++ 后台 GPU 引擎 (`svp-engine.exe`)
+
+结合第一阶段实机验证（240 FPS 4K 原生直解 HAP/DXV3）与用户对原本 SVP 3.0 高颜值专业控台风格的明确偏好，正式完成**前后端彻底分离的合体架构**：
+
+1. **后台纯原生 C++ 引擎 (`native-core/src/engine_main.cpp` + `preview_server.cpp` → `svp-engine.exe` + `libmpv-2.dll`)**：
+   - 无头后台运行 OpenGL 3.3 共享显存主上下文，全权接管全部图层解码（原生零转码直解 HAP / HAP Alpha / DXV3 / H.264 / HEVC）、GPU GLSL 调色/裁剪/羽化/色键与亮度抠像、Cue 淡入淡出、HOLD 纯显存定格以及最多 **4 路无边框物理扩展屏 4K 原画直出**；
+   - 内置轻量级 `127.0.0.1` 本地 MJPEG 预览服务，仅在控台连接时通过后台线程将降采样后的舞台预览与静音预监画面实时送回前端（物理扩展屏永远走 4K 原画 GPU 共享显存直出，绝不经由浏览器）；
+   - 通过 `stdin/stdout` JSON-RPC 与 Electron 主进程毫秒级双向通信，并实时上送每图层真实进度、编码信息、WASAPI 声卡列表、WinMM MIDI 设备与按键事件、LTC 时码及 UDP 主备状态。
+2. **前端高颜值 SVP 3.0 控台 (`src/components/AppConsole.tsx` + `src/i18n.ts` + `src/index.css`)**：
+   - 完整保留用户认可的专业暗色控台风格、自定义标题栏、缩略图卡片、立体声 dB 电平柱、舞台交互与吸附、多页面 Run Show 矩阵、CueList Pro 与可收纳属性面板；
+   - 彻底剥离浏览器 `<video>` 播放与 FFmpeg 视频转码（仅保留 ~40ms 极速缩略图提取 `svp:extract-thumb`），全部播控、进度条拖动、HOLD/BLACKOUT、物理输出均直连原生 C++ 引擎；
+   - **真 3 套主题**（演播暗夜 / 钛金灰蓝 / 剧场暖钨）视觉区分鲜明，**真 5 国语言**（简中/繁中/英/韩/日）与 **真实 WASAPI 声卡 / WinMM MIDI / 48kHz LTC** 全部打通。
+3. **一体化 Windows x64 NSIS 安装包 (`.github/workflows/build-beta.yml` + `electron-builder.yml`)**：
+   - CI 自动使用 MSVC 2022 编译 `svp-engine.exe` 并同官方 `libmpv-2.dll` 一起打包进 `resources/engine/`，生成单一标准 Windows NSIS 安装程序 `Stage Visual Player Setup 3.0.0.exe`。

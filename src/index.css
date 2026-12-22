@@ -3,6 +3,7 @@
 @tailwind utilities;
 
 :root, [data-theme="studio"] {
+  /* 演播暗夜 Studio Dark */
   --bg-app: #0a0a0c;
   --bg-header: #131417;
   --bg-panel: #18191d;
@@ -17,7 +18,7 @@
   --text-muted: #6c717e;
   --accent: #3898ec;
   --accent-solid: #2580d8;
-  --accent-soft: rgba(56, 152, 236, 0.14);
+  --accent-soft: rgba(56, 152, 236, 0.16);
   --ok: #22c55e;
   --warn: #f59e0b;
   --danger: #ef4444;
@@ -27,51 +28,53 @@
 }
 
 [data-theme="obsidian"] {
-  --bg-app: #050506;
-  --bg-header: #0c0c0e;
-  --bg-panel: #111214;
-  --bg-surface: #181a1e;
-  --bg-surface-hover: #22252b;
-  --bg-card: #15171b;
-  --bg-input: #08090a;
-  --border-subtle: #1f2127;
-  --border-strong: #30343d;
-  --text-primary: #e4e6eb;
-  --text-secondary: #8e94a0;
-  --text-muted: #5c616c;
-  --accent: #3898ec;
-  --accent-solid: #1d74c7;
-  --accent-soft: rgba(56, 152, 236, 0.14);
-  --ok: #10b981;
-  --warn: #f59e0b;
-  --danger: #e11d48;
-  --stage-bg: #030304;
-  --stage-grid-sm: rgba(255, 255, 255, 0.028);
-  --stage-grid-lg: rgba(255, 255, 255, 0.065);
+  /* 钛金灰蓝 Titanium Slate */
+  --bg-app: #141923;
+  --bg-header: #1b2230;
+  --bg-panel: #202838;
+  --bg-surface: #283347;
+  --bg-surface-hover: #32405a;
+  --bg-card: #242e40;
+  --bg-input: #121721;
+  --border-subtle: #313d54;
+  --border-strong: #465778;
+  --text-primary: #f0f5ff;
+  --text-secondary: #b4c2dc;
+  --text-muted: #7d8fae;
+  --accent: #22d3ee;
+  --accent-solid: #0891b2;
+  --accent-soft: rgba(34, 211, 238, 0.16);
+  --ok: #34d399;
+  --warn: #fbbf24;
+  --danger: #f43f5e;
+  --stage-bg: #0e131b;
+  --stage-grid-sm: rgba(180, 210, 255, 0.04);
+  --stage-grid-lg: rgba(180, 210, 255, 0.09);
 }
 
 [data-theme="broadcast"] {
-  --bg-app: #1b1d21;
-  --bg-header: #22252a;
-  --bg-panel: #272a30;
-  --bg-surface: #30343b;
-  --bg-surface-hover: #3a3f48;
-  --bg-card: #2c3037;
-  --bg-input: #17191d;
-  --border-subtle: #383d46;
-  --border-strong: #4c525e;
-  --text-primary: #f1f3f6;
-  --text-secondary: #b0b5c0;
-  --text-muted: #808694;
-  --accent: #e5a024;
-  --accent-solid: #d48806;
-  --accent-soft: rgba(229, 160, 36, 0.16);
+  /* 剧场暖钨 Theater Amber */
+  --bg-app: #14110e;
+  --bg-header: #1d1814;
+  --bg-panel: #241e19;
+  --bg-surface: #2e261f;
+  --bg-surface-hover: #3b3027;
+  --bg-card: #29221c;
+  --bg-input: #120f0c;
+  --border-subtle: #3d3228;
+  --border-strong: #574738;
+  --text-primary: #f8f3eb;
+  --text-secondary: #c9bba8;
+  --text-muted: #8f806e;
+  --accent: #f59e0b;
+  --accent-solid: #d97706;
+  --accent-soft: rgba(245, 158, 11, 0.18);
   --ok: #22c55e;
-  --warn: #f59e0b;
+  --warn: #fbbf24;
   --danger: #ef4444;
-  --stage-bg: #121316;
-  --stage-grid-sm: rgba(255, 255, 255, 0.04);
-  --stage-grid-lg: rgba(255, 255, 255, 0.09);
+  --stage-bg: #0d0b09;
+  --stage-grid-sm: rgba(255, 220, 170, 0.04);
+  --stage-grid-lg: rgba(255, 220, 170, 0.09);
 }
 
 * { box-sizing: border-box; user-select: none; }

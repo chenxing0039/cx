@@ -47,7 +47,15 @@ const svpApi = {
     ipcRenderer.on('svp:request-close', listener);
     return () => ipcRenderer.removeListener('svp:request-close', listener);
   },
-  confirmQuit: () => ipcRenderer.invoke('svp:confirm-quit')
+  confirmQuit: () => ipcRenderer.invoke('svp:confirm-quit'),
+  engineCmd: (cmd: Record<string, unknown>) => ipcRenderer.send('svp:engine-cmd', cmd),
+  getEngineReady: () => ipcRenderer.invoke('svp:engine-ready'),
+  onEngineEvent: (cb: (ev: Record<string, unknown>) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, data: Record<string, unknown>) => cb(data);
+    ipcRenderer.on('svp:engine-event', listener);
+    return () => ipcRenderer.removeListener('svp:engine-event', listener);
+  },
+  extractThumb: (filePath: string) => ipcRenderer.invoke('svp:extract-thumb', filePath)
 };
 
 contextBridge.exposeInMainWorld('svpApi', svpApi);
