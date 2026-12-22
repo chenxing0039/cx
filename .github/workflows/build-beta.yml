@@ -48,20 +48,22 @@ jobs:
 
   build-macos-arm64:
     name: macOS Apple Silicon M-Chip Installer (.dmg — arm64 Native C++ Engine)
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Install libmpv (arm64)
-        run: brew install mpv
       - name: Build Native C++ Background Engine (svp-engine arm64)
         run: |
-          cmake -S native-core -B native-core/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64
+          cmake -S native-core -B native-core/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
           cmake --build native-core/build --config Release --target svp-engine --parallel
-      - name: Bundle svp-engine & libmpv.2.dylib (arm64)
-        run: python3 scripts/bundle_mac_engine.py native-core/build/svp-engine resources/engine
+      - name: Fetch Prebuilt Universal libmpv & Bundle arm64 Engine
+        run: |
+          curl -fSL "https://github.com/iina/iina/releases/download/v1.5.2/IINA.v1.5.2.dmg" -o /tmp/IINA.dmg
+          hdiutil attach /tmp/IINA.dmg -nobrowse -readonly -mountpoint /tmp/iina_mnt
+          python3 scripts/bundle_mac_engine.py native-core/build/svp-engine /tmp/iina_mnt/IINA.app/Contents/Frameworks resources/engine arm64
+          hdiutil detach /tmp/iina_mnt || true
       - run: npm install
       - name: Build Native N-API Probe Addon (arm64)
         run: |
@@ -84,14 +86,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - name: Install libmpv (x86_64)
-        run: brew install mpv
       - name: Build Native C++ Background Engine (svp-engine x86_64)
         run: |
-          cmake -S native-core -B native-core/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64
+          cmake -S native-core -B native-core/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15
           cmake --build native-core/build --config Release --target svp-engine --parallel
-      - name: Bundle svp-engine & libmpv.2.dylib (x86_64)
-        run: python3 scripts/bundle_mac_engine.py native-core/build/svp-engine resources/engine
+      - name: Fetch Prebuilt Universal libmpv & Bundle x86_64 Engine
+        run: |
+          curl -fSL "https://github.com/iina/iina/releases/download/v1.5.2/IINA.v1.5.2.dmg" -o /tmp/IINA.dmg
+          hdiutil attach /tmp/IINA.dmg -nobrowse -readonly -mountpoint /tmp/iina_mnt
+          python3 scripts/bundle_mac_engine.py native-core/build/svp-engine /tmp/iina_mnt/IINA.app/Contents/Frameworks resources/engine x86_64
+          hdiutil detach /tmp/iina_mnt || true
       - run: npm install
       - name: Pin Electron 22.3.27 for macOS 10.13.6+ High Sierra compatibility
         run: npm install --no-save electron@22.3.27

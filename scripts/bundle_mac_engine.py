@@ -1,104 +1,70 @@
 #!/usr/bin/env python3
-"""Bundle native svp-engine + libmpv.2.dylib and all non-system dylibs into resources/engine/ on macOS."""
+"""Bundle native svp-engine + prebuilt libmpv.2.dylib & FFmpeg dylibs from IINA Frameworks into resources/engine/ on macOS."""
 import os
 import shutil
 import subprocess
 import sys
-from collections import deque
 
 
-def run_out(cmd):
-    return subprocess.check_output(cmd, text=True)
-
-
-def get_deps(binary_path):
-    out = run_out(["otool", "-L", binary_path])
-    deps = []
-    for line in out.splitlines()[1:]:
-        line = line.strip()
-        if not line:
-            continue
-        dep = line.split(" (compatibility")[0].strip()
-        deps.append(dep)
-    return deps
-
-
-def is_system_lib(p):
-    return (
-        p.startswith("/System/")
-        or p.startswith("/usr/lib/")
-        or p.startswith("@executable_path/")
-        or p.startswith("@loader_path/")
-    )
-
-
-def resolve_rpath(dep, brew_prefix):
-    if dep.startswith("@rpath/"):
-        base = dep[len("@rpath/"):]
-        for sub in ("lib", "opt/mpv/lib"):
-            cand = os.path.join(brew_prefix, sub, base)
-            if os.path.exists(cand):
-                return os.path.realpath(cand)
-        return None
-    if os.path.exists(dep):
-        return os.path.realpath(dep)
-    return None
+def thin_or_copy(src, dst, arch):
+    real_src = os.path.realpath(src)
+    # Try thinning universal Mach-O to target arch; if already single-arch or non-fat, copy directly
+    res = subprocess.run(["lipo", real_src, "-thin", arch, "-output", dst], capture_output=True)
+    if res.returncode != 0:
+        shutil.copy2(real_src, dst)
+    os.chmod(dst, 0o755)
 
 
 def main():
-    engine_src = sys.argv[1]
-    out_dir = sys.argv[2]
-    brew_prefix = run_out(["brew", "--prefix"]).strip()
-    mpv_dylib = os.path.join(brew_prefix, "lib", "libmpv.2.dylib")
-    if not os.path.exists(mpv_dylib):
-        mpv_dylib = os.path.join(brew_prefix, "opt", "mpv", "lib", "libmpv.2.dylib")
-    if not os.path.exists(mpv_dylib):
-        raise SystemExit(f"ERROR: libmpv.2.dylib not found under {brew_prefix}")
+    if len(sys.argv) < 5:
+        raise SystemExit("Usage: bundle_mac_engine.py <svp-engine> <frameworks-dir> <out-dir> <arm64|x86_64>")
+    engine_src, frameworks_dir, out_dir, arch = sys.argv[1:5]
 
     os.makedirs(out_dir, exist_ok=True)
     engine_dst = os.path.join(out_dir, "svp-engine")
     shutil.copy2(engine_src, engine_dst)
     os.chmod(engine_dst, 0o755)
 
-    mpv_dst = os.path.join(out_dir, "libmpv.2.dylib")
-    shutil.copy2(os.path.realpath(mpv_dylib), mpv_dst)
-    os.chmod(mpv_dst, 0o755)
+    # Ensure @executable_path is in svp-engine's rpath so @rpath/lib*.dylib resolve right next to it
+    subprocess.run(["install_name_tool", "-add_rpath", "@executable_path", engine_dst], capture_output=True)
 
-    queue = deque([engine_dst, mpv_dst])
-    processed = set()
-
-    while queue:
-        cur = queue.popleft()
-        if cur in processed:
+    # Copy & thin all .dylib files from Frameworks dir (preserving symlinks like libmpv.2.dylib -> libmpv.2.x.dylib)
+    dylib_count = 0
+    for name in sorted(os.listdir(frameworks_dir)):
+        if not name.endswith(".dylib"):
             continue
-        processed.add(cur)
-
-        base_cur = os.path.basename(cur)
-        if base_cur.endswith(".dylib"):
-            subprocess.call(["install_name_tool", "-id", f"@loader_path/{base_cur}", cur])
-
-        for dep in get_deps(cur):
-            if is_system_lib(dep):
+        src = os.path.join(frameworks_dir, name)
+        dst = os.path.join(out_dir, name)
+        if os.path.islink(src):
+            target = os.readlink(src)
+            if os.path.exists(os.path.join(frameworks_dir, target)):
+                if os.path.lexists(dst):
+                    os.unlink(dst)
+                os.symlink(os.path.basename(target), dst)
+                dylib_count += 1
                 continue
-            real_dep = resolve_rpath(dep, brew_prefix)
-            if not real_dep or not os.path.exists(real_dep):
-                print(f"WARN: could not resolve {dep} referenced by {base_cur}")
-                continue
-            dep_name = os.path.basename(dep) if not dep.startswith("@rpath/") else os.path.basename(real_dep)
-            dst_dep = os.path.join(out_dir, dep_name)
-            if not os.path.exists(dst_dep):
-                shutil.copy2(real_dep, dst_dep)
-                os.chmod(dst_dep, 0o755)
-                queue.append(dst_dep)
-            subprocess.call(["install_name_tool", "-change", dep, f"@loader_path/{dep_name}", cur])
+        if os.path.isfile(src):
+            thin_or_copy(src, dst, arch)
+            dylib_count += 1
 
-    # Ad-hoc codesign all bundled Mach-O files (required on Apple Silicon)
+    # Verify libmpv.2.dylib is present
+    mpv_path = os.path.join(out_dir, "libmpv.2.dylib")
+    if not os.path.exists(mpv_path):
+        # Fallback: find any libmpv*.dylib and symlink it as libmpv.2.dylib
+        for name in sorted(os.listdir(out_dir)):
+            if name.startswith("libmpv") and name.endswith(".dylib"):
+                os.symlink(name, mpv_path)
+                break
+    if not os.path.exists(mpv_path):
+        raise SystemExit(f"ERROR: libmpv.2.dylib not found in {frameworks_dir}")
+
+    # Ad-hoc codesign all real Mach-O files (required on Apple Silicon after lipo/install_name_tool)
     for fn in sorted(os.listdir(out_dir)):
         fp = os.path.join(out_dir, fn)
-        if os.path.isfile(fp) and (fn == "svp-engine" or fn.endswith(".dylib")):
+        if os.path.isfile(fp) and not os.path.islink(fp) and (fn == "svp-engine" or fn.endswith(".dylib")):
             subprocess.check_call(["codesign", "--force", "--sign", "-", fp])
 
-    print(f"Bundled {len(os.listdir(out_dir))} files into {out_dir}")
+    print(f"Bundled svp-engine + {dylib_count} dylibs ({arch}) into {out_dir}")
 
 
 if __name__ == "__main__":
