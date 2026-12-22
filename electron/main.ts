@@ -90,8 +90,14 @@ function startNativeEngineProcess() {
   const bin = resolveEngineBinary();
   if (!bin) return;
   const cwd = path.dirname(bin);
+  if (process.platform === 'darwin') {
+    try { fs.chmodSync(bin, 0o755); } catch { /* ignore */ }
+  }
   nativeEngineProc = spawn(bin, [], {
     cwd,
+    env: process.platform === 'darwin'
+      ? { ...process.env, DYLD_LIBRARY_PATH: `${cwd}${process.env.DYLD_LIBRARY_PATH ? `:${process.env.DYLD_LIBRARY_PATH}` : ''}` }
+      : process.env,
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true
   });

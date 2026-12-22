@@ -136,5 +136,11 @@ if(WIN32)
   if(MSVC)
     target_compile_options(svp-engine PRIVATE /utf-8 /W3)
   endif()
+elseif(APPLE)
+  target_compile_definitions(svp-engine PRIVATE GL_SILENCE_DEPRECATION)
+  set_target_properties(svp-engine PROPERTIES
+    BUILD_RPATH "@executable_path"
+    INSTALL_RPATH "@executable_path"
+  )
 endif()
 

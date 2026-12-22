@@ -378,3 +378,15 @@
 - **媒体库方案 A + 真实元数据探测**：`electron/main.ts` 内 `svp:extract-thumb` 解析 `ffmpeg` 真实输出，提取分辨率、视频编码、容器格式、时长、文件大小、视频码率、音频编码与音频比特率；前端以纯净无遮挡缩略图 + 3 行完整参数排版展示。
 - **Run Show 改版**：左侧图层栏放大字号/图标并横向固定（`ma3-sticky-col`）；新增独立可排序、可删除的「标签图层」（双击单元格直接格内编辑，单击在右侧属性面板调颜色/字号）；取消 Cue 列头与 Cue 属性中的节目名，所有 Cue 按钮严格水平对齐。
 - **MA3 深邃硬件控台颜色层次**：保持原有 UI 布局结构不变，应用 MA3 深邃 4 板块颜色层次（纯黑机箱与舞台 + 深冷钢灰媒体库 + 深炭黑凹陷操盘台/凸起实体键帽 Run Show + 深暖铁灰属性区）。
+
+## 26. macOS 双架构独立版（Apple Silicon M 芯片 + Intel x64 兼容版）精简与原生引擎落地（2026-12-22）
+- **双包独立打包**：
+  - `SVP-3.0-macOS-AppleSilicon-M-Chip-DMG`（arm64 原生 C++ `svp-engine` + `libmpv.2.dylib` + 依赖 dylib 自包含打包与 ad-hoc 签名）
+  - `SVP-3.0-macOS-Intel-x64-DMG`（x86_64 原生 C++ `svp-engine` + `libmpv.2.dylib` + Electron 22.3.27 兼容 macOS 10.13.6+ High Sierra）
+- **macOS 原生 C++ 引擎适配**：
+  - `gl_loader.h` 条件引入 `<OpenGL/gl.h>`；`engine_main.cpp` 与 `output_manager.cpp` 添加 `GLFW_OPENGL_FORWARD_COMPAT`；`output_manager.cpp` macOS 端输出上限锁定 2 路 4K；`mpv_bridge.cpp` 优先从 `@executable_path/libmpv.2.dylib` 加载；`electron/main.ts` 自动赋予 `svp-engine` 执行权限并注入 `DYLD_LIBRARY_PATH`。
+- **macOS 精简策略（保留完整原生 HAP/DXV3/H.264/HEVC 解码、时间码/LTC、MIDI、Run Show/标签层、媒体库方案 A、MA3 层次与微调 B Logo）**：
+  - 移除主备联机、采集卡与 NDI 输入；
+  - 移除右侧实时视频预监（PVW）与 `preview.mjpeg` 流，降低笔记本 GPU/内存占用；
+  - 移除实时色键/亮度抠像模块（保留裁剪、羽化与色彩调整）；
+  - 输出屏幕上限锁定 2 路 4K，视频图层软上限 8 层、音频图层软上限 2 层。

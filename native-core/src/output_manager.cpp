@@ -149,7 +149,12 @@ bool OutputManager::isMonitorActive(int monitorIndex) const {
 }
 
 bool OutputManager::openOutputOnMonitor(GLFWwindow* mainWindow, int monitorIndex, const std::string& screenId) {
-  if (!mainWindow || slots_.size() >= 4 || isMonitorActive(monitorIndex)) return false;
+#ifdef __APPLE__
+  constexpr size_t kMaxOutputs = 2;
+#else
+  constexpr size_t kMaxOutputs = 4;
+#endif
+  if (!mainWindow || slots_.size() >= kMaxOutputs || isMonitorActive(monitorIndex)) return false;
 
   int count = 0;
   GLFWmonitor** monitors = glfwGetMonitors(&count);
@@ -164,6 +169,9 @@ bool OutputManager::openOutputOnMonitor(GLFWwindow* mainWindow, int monitorIndex
   glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
   glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
   glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+#ifdef __APPLE__
+  glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
+#endif
   glfwWindowHint(GLFW_DECORATED, GLFW_FALSE);
   glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
   glfwWindowHint(GLFW_FLOATING, GLFW_TRUE);

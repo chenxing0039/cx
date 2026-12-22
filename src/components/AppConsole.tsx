@@ -440,6 +440,9 @@ export const AppConsole: React.FC = () => {
     window.svpApi?.getEnv().then((env) => {
       setPlatform(env.platform);
       setDisplays(env.displays);
+      if (env.platform === 'darwin') {
+        setPanels((p) => ({ ...p, preview: false }));
+      }
     }).catch(() => {});
 
     midiRef.current = new MidiManager();
@@ -1927,8 +1930,34 @@ export const AppConsole: React.FC = () => {
   const cdRem = playState === 'stopped' || !activeCue ? 0 : Math.max(0, activeCue.duration - activeCue.elapsed);
   const videoLayerIndices = layers.map((l, i) => (l.kind !== 'audio' ? i : -1)).filter((i) => i !== -1);
   const audioLayerIndices = layers.map((l, i) => (l.kind === 'audio' ? i : -1)).filter((i) => i !== -1);
+  const isMac = platform === 'darwin';
   const anyRightTabs = panels.inspector || panels.cuelist || panels.status;
-  const anyRight = panels.preview || anyRightTabs;
+  const anyRight = (!isMac && panels.preview) || anyRightTabs;
+
+  const addVideoLayerSafe = () => {
+    const vCount = layers.filter((x) => x.kind === 'video').length;
+    if (isMac && vCount >= 8) {
+      showToastMsg('macOS 版最多支持 8 个并发视频图层，以保证稳定不掉帧');
+      return;
+    }
+    const n = vCount + 1;
+    setLayers((prev) => {
+      const fa = prev.findIndex((x) => x.kind === 'audio');
+      const nl: LayerConfig = { ...createInitialLayers()[0], id: `l_${Date.now()}`, name: `Layer ${n}`, x: 200, y: 120 };
+      const cp = [...prev];
+      if (fa === -1) cp.push(nl); else cp.splice(fa, 0, nl);
+      return cp;
+    });
+  };
+
+  const addAudioLayerSafe = () => {
+    if (isMac && audioLayerIndices.length >= 2) {
+      showToastMsg('macOS 版最多支持 2 个音频图层');
+      return;
+    }
+    const n = audioLayerIndices.length + 1;
+    setLayers((prev) => [...prev, { ...createInitialLayers()[3], id: `a_${Date.now()}`, name: `Audio ${n}` }]);
+  };
 
   // Menu items (100% real 5-language I18n!)
   const menus: Array<{ label: string; items: Array<{ text?: string; divider?: boolean; checked?: boolean; fn?: () => void }> }> = [
@@ -1954,7 +1983,7 @@ export const AppConsole: React.FC = () => {
     },
     {
       label: tr(lang, 'menu.view'), items: [
-        { text: tr(lang, 'view.preview'), checked: panels.preview, fn: () => setPanels((p) => ({ ...p, preview: !p.preview })) },
+        ...(!isMac ? [{ text: tr(lang, 'view.preview'), checked: panels.preview, fn: () => setPanels((p) => ({ ...p, preview: !p.preview })) }] : []),
         { text: tr(lang, 'view.inspector'), checked: panels.inspector, fn: () => setPanels((p) => ({ ...p, inspector: !p.inspector })) },
         { text: tr(lang, 'view.cuelist'), checked: panels.cuelist, fn: () => setPanels((p) => ({ ...p, cuelist: !p.cuelist })) },
         { text: tr(lang, 'view.status'), checked: panels.status, fn: () => setPanels((p) => ({ ...p, status: !p.status })) },
@@ -1965,8 +1994,8 @@ export const AppConsole: React.FC = () => {
     },
     {
       label: tr(lang, 'menu.stage'), items: [
-        { text: '添加视频 Layer', fn: () => { const n = videoLayerIndices.length + 1; setLayers((prev) => { const fa = prev.findIndex((x) => x.kind === 'audio'); const nl: LayerConfig = { ...createInitialLayers()[0], id: `l_${Date.now()}`, name: `Layer ${n}`, x: 200, y: 120 }; const cp = [...prev]; if (fa === -1) cp.push(nl); else cp.splice(fa, 0, nl); return cp; }); } },
-        { text: '添加 Audio 图层', fn: () => { const n = audioLayerIndices.length + 1; setLayers((prev) => [...prev, { ...createInitialLayers()[3], id: `a_${Date.now()}`, name: `Audio ${n}` }]); } },
+        { text: '添加视频 Layer', fn: addVideoLayerSafe },
+        { text: '添加 Audio 图层', fn: addAudioLayerSafe },
         { text: '添加屏幕', fn: () => addScreen() },
         { text: '添加 Cue', fn: () => insertCueAt(cues.length) }
       ]
@@ -1998,12 +2027,17 @@ export const AppConsole: React.FC = () => {
       label: tr(lang, 'menu.help'), items: [
         { text: tr(lang, 'help.prefs'), fn: () => { setPrefTab('general'); setModal('prefs'); } },
         { divider: true },
-        { text: '关于 Stage Visual Player', fn: () => showToastMsg('Stage Visual Player 3.0 · Native C++ Engine · Chen Xing') }
+        { text: '关于 Stage Visual Player', fn: () => showToastMsg(`Stage Visual Player 3.0 (${isMac ? 'macOS · 2×4K' : 'Windows · 4×4K'}) · Native C++ Engine · Chen Xing`) }
       ]
     }
   ];
 
   const addScreen = () => {
+    const maxScreens = isMac ? 2 : 4;
+    if (screens.length >= maxScreens) {
+      showToastMsg(isMac ? 'macOS 版最多支持 2 路 4K 独立屏幕输出' : '最多支持 4 路 4K 独立屏幕输出');
+      return;
+    }
     const idx = screens.length + 1;
     const last = screens[screens.length - 1];
     const sc: ScreenConfig = {
@@ -2931,16 +2965,7 @@ export const AppConsole: React.FC = () => {
             <div className="h-8 px-2.5 border-t flex items-center justify-between" style={{ background: 'var(--runshow-header)', borderColor: 'var(--runshow-border)' }}>
               <div className="flex items-center gap-2">
                 <div className="flex items-center">
-                  <button onClick={() => {
-                    const n = layers.filter((x) => x.kind === 'video').length + 1;
-                    setLayers((p) => {
-                      const fa = p.findIndex((x) => x.kind === 'audio');
-                      const nl: LayerConfig = { ...createInitialLayers()[0], id: `l_${Date.now()}`, name: `Layer ${n}`, x: 200, y: 120 };
-                      const cp = [...p];
-                      if (fa === -1) cp.push(nl); else cp.splice(fa, 0, nl);
-                      return cp;
-                    });
-                  }} className="px-2 py-0.5 text-[11px] pro-btn rounded-r-none">+ 视频层</button>
+                  <button onClick={addVideoLayerSafe} className="px-2 py-0.5 text-[11px] pro-btn rounded-r-none">+ 视频层</button>
                   <button onClick={() => {
                     const vCount = layers.filter((x) => x.kind === 'video').length;
                     if (vCount <= 1) return;
@@ -2967,7 +2992,7 @@ export const AppConsole: React.FC = () => {
                   }} className="px-1.5 py-0.5 text-[11px] pro-btn border-l-0 rounded-l-none" style={{ borderColor: 'rgba(234,179,8,0.5)' }} title="删除标签图层">-</button>
                 </div>
                 <div className="flex items-center">
-                  <button onClick={() => setLayers((p) => [...p, { ...createInitialLayers()[3], id: `a_${Date.now()}`, name: `Audio ${audioLayerIndices.length + 1}` }])} className="px-2 py-0.5 text-[11px] pro-btn rounded-r-none">+ 音频层</button>
+                  <button onClick={addAudioLayerSafe} className="px-2 py-0.5 text-[11px] pro-btn rounded-r-none">+ 音频层</button>
                   <button onClick={() => { const idx = audioLayerIndices[audioLayerIndices.length - 1]; if (idx !== undefined) setLayers((p) => p.filter((_, i) => i !== idx)); }} className="px-1.5 py-0.5 text-[11px] pro-btn border-l-0 rounded-l-none">-</button>
                 </div>
                 <div className="flex items-center">
@@ -2992,7 +3017,7 @@ export const AppConsole: React.FC = () => {
         {/* RIGHT COLUMN: SILENT PREVIEW (PVW) + INSPECTOR / CUELIST / STATUS */}
         {anyRight && (
           <aside style={{ width: layout.rightW }} className="shrink-0 flex flex-col min-h-0 overflow-hidden">
-            {panels.preview && (
+            {!isMac && panels.preview && (
               <section style={{ height: layout.pvwH }} className="shrink-0 min-h-[140px] rounded border flex flex-col overflow-hidden ma3-panel-inspector">
                 <div className="h-8 px-2.5 border-b flex items-center justify-between gap-1.5 relative" style={{ background: 'var(--inspector-header)', borderColor: 'var(--inspector-border)' }}>
                   <div className="absolute top-0 left-0 right-0 h-[2px] pointer-events-none" style={{ background: 'linear-gradient(90deg, #f59e0b, transparent 65%)' }} />
@@ -3021,7 +3046,7 @@ export const AppConsole: React.FC = () => {
               </section>
             )}
 
-            {panels.preview && anyRightTabs && <div onMouseDown={(e) => startSplitter('pvw', e)} className="splitter-h" />}
+            {!isMac && panels.preview && anyRightTabs && <div onMouseDown={(e) => startSplitter('pvw', e)} className="splitter-h" />}
 
             {anyRightTabs && (
               <section className="flex-1 min-h-[160px] rounded border flex flex-col min-h-0 overflow-hidden ma3-panel-inspector">
@@ -3258,20 +3283,22 @@ export const AppConsole: React.FC = () => {
                               <ParamRow label="右羽化" val={l.feather.right} min={0} max={50} onChange={(v) => updateL({ feather: { ...l.feather, right: v } })} />
                             </div>}
                           </div>
-                          <div className="rounded border overflow-hidden" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
-                            <button onClick={() => toggleAcc('lKeying')} className="w-full px-3 py-2 flex items-center justify-between text-[11px] font-semibold"><span>抠像</span><span>{acc.lKeying ? '▾' : '▸'}</span></button>
-                            {acc.lKeying && <div className="p-2.5 space-y-1.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
-                              <label className="flex justify-between text-[11px]"><span>启用抠像</span><input type="checkbox" checked={l.keying.enabled} onChange={(e) => updateL({ keying: { ...l.keying, enabled: e.target.checked } })} /></label>
-                              <select value={l.keying.mode} onChange={(e) => updateL({ keying: { ...l.keying, mode: e.target.value as 'chroma' | 'luma' } })} className="w-full pro-select"><option value="chroma">色键抠像</option><option value="luma">亮度抠像</option></select>
-                              {l.keying.mode === 'chroma' ? (
-                                <div className="flex items-center justify-between"><span className="text-[11px]">抠像颜色</span><input type="color" value={l.keying.color} onChange={(e) => updateL({ keying: { ...l.keying, color: e.target.value } })} className="w-7 h-5 bg-transparent border-0" /></div>
-                              ) : (
-                                <select value={l.keying.lumaMode || 'black'} onChange={(e) => updateL({ keying: { ...l.keying, lumaMode: e.target.value as 'black' | 'white' } })} className="w-full pro-select"><option value="black">抠除黑底</option><option value="white">抠除白底</option></select>
-                              )}
-                              <ParamRow label="容差" val={l.keying.tolerance} min={0} max={100} defVal={25} onChange={(v) => updateL({ keying: { ...l.keying, tolerance: v } })} />
-                              <ParamRow label="柔和" val={l.keying.softness} min={0} max={100} defVal={10} onChange={(v) => updateL({ keying: { ...l.keying, softness: v } })} />
-                            </div>}
-                          </div>
+                          {!isMac && (
+                            <div className="rounded border overflow-hidden" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                              <button onClick={() => toggleAcc('lKeying')} className="w-full px-3 py-2 flex items-center justify-between text-[11px] font-semibold"><span>抠像</span><span>{acc.lKeying ? '▾' : '▸'}</span></button>
+                              {acc.lKeying && <div className="p-2.5 space-y-1.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                                <label className="flex justify-between text-[11px]"><span>启用抠像</span><input type="checkbox" checked={l.keying.enabled} onChange={(e) => updateL({ keying: { ...l.keying, enabled: e.target.checked } })} /></label>
+                                <select value={l.keying.mode} onChange={(e) => updateL({ keying: { ...l.keying, mode: e.target.value as 'chroma' | 'luma' } })} className="w-full pro-select"><option value="chroma">色键抠像</option><option value="luma">亮度抠像</option></select>
+                                {l.keying.mode === 'chroma' ? (
+                                  <div className="flex items-center justify-between"><span className="text-[11px]">抠像颜色</span><input type="color" value={l.keying.color} onChange={(e) => updateL({ keying: { ...l.keying, color: e.target.value } })} className="w-7 h-5 bg-transparent border-0" /></div>
+                                ) : (
+                                  <select value={l.keying.lumaMode || 'black'} onChange={(e) => updateL({ keying: { ...l.keying, lumaMode: e.target.value as 'black' | 'white' } })} className="w-full pro-select"><option value="black">抠除黑底</option><option value="white">抠除白底</option></select>
+                                )}
+                                <ParamRow label="容差" val={l.keying.tolerance} min={0} max={100} defVal={25} onChange={(v) => updateL({ keying: { ...l.keying, tolerance: v } })} />
+                                <ParamRow label="柔和" val={l.keying.softness} min={0} max={100} defVal={10} onChange={(v) => updateL({ keying: { ...l.keying, softness: v } })} />
+                              </div>}
+                            </div>
+                          )}
                         </div>
                       );
                     })()}
@@ -3319,20 +3346,22 @@ export const AppConsole: React.FC = () => {
                               <ParamRow label="右羽化" val={cell.feather.right} min={0} max={50} onChange={(v) => updateCell({ feather: { ...cell.feather, right: v } })} />
                             </div>}
                           </div>
-                          <div className="rounded border overflow-hidden" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
-                            <button onClick={() => toggleAcc('keying')} className="w-full px-3 py-2 flex items-center justify-between text-[11px] font-semibold"><span>抠像</span><span>{acc.keying ? '▾' : '▸'}</span></button>
-                            {acc.keying && <div className="p-2.5 space-y-1.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
-                              <label className="flex justify-between text-[11px]"><span>启用抠像</span><input type="checkbox" checked={cell.keying.enabled} onChange={(e) => updateCell({ keying: { ...cell.keying, enabled: e.target.checked } })} /></label>
-                              <select value={cell.keying.mode} onChange={(e) => updateCell({ keying: { ...cell.keying, mode: e.target.value as 'chroma' | 'luma' } })} className="w-full pro-select"><option value="chroma">色键抠像</option><option value="luma">亮度抠像</option></select>
-                              {cell.keying.mode === 'chroma' ? (
-                                <div className="flex items-center justify-between"><span className="text-[11px]">抠像颜色</span><input type="color" value={cell.keying.color} onChange={(e) => updateCell({ keying: { ...cell.keying, color: e.target.value } })} className="w-7 h-5 bg-transparent border-0" /></div>
-                              ) : (
-                                <select value={cell.keying.lumaMode || 'black'} onChange={(e) => updateCell({ keying: { ...cell.keying, lumaMode: e.target.value as 'black' | 'white' } })} className="w-full pro-select"><option value="black">抠除黑底</option><option value="white">抠除白底</option></select>
-                              )}
-                              <ParamRow label="容差" val={cell.keying.tolerance} min={0} max={100} defVal={25} onChange={(v) => updateCell({ keying: { ...cell.keying, tolerance: v } })} />
-                              <ParamRow label="柔和" val={cell.keying.softness} min={0} max={100} defVal={10} onChange={(v) => updateCell({ keying: { ...cell.keying, softness: v } })} />
-                            </div>}
-                          </div>
+                          {!isMac && (
+                            <div className="rounded border overflow-hidden" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                              <button onClick={() => toggleAcc('keying')} className="w-full px-3 py-2 flex items-center justify-between text-[11px] font-semibold"><span>抠像</span><span>{acc.keying ? '▾' : '▸'}</span></button>
+                              {acc.keying && <div className="p-2.5 space-y-1.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                                <label className="flex justify-between text-[11px]"><span>启用抠像</span><input type="checkbox" checked={cell.keying.enabled} onChange={(e) => updateCell({ keying: { ...cell.keying, enabled: e.target.checked } })} /></label>
+                                <select value={cell.keying.mode} onChange={(e) => updateCell({ keying: { ...cell.keying, mode: e.target.value as 'chroma' | 'luma' } })} className="w-full pro-select"><option value="chroma">色键抠像</option><option value="luma">亮度抠像</option></select>
+                                {cell.keying.mode === 'chroma' ? (
+                                  <div className="flex items-center justify-between"><span className="text-[11px]">抠像颜色</span><input type="color" value={cell.keying.color} onChange={(e) => updateCell({ keying: { ...cell.keying, color: e.target.value } })} className="w-7 h-5 bg-transparent border-0" /></div>
+                                ) : (
+                                  <select value={cell.keying.lumaMode || 'black'} onChange={(e) => updateCell({ keying: { ...cell.keying, lumaMode: e.target.value as 'black' | 'white' } })} className="w-full pro-select"><option value="black">抠除黑底</option><option value="white">抠除白底</option></select>
+                                )}
+                                <ParamRow label="容差" val={cell.keying.tolerance} min={0} max={100} defVal={25} onChange={(v) => updateCell({ keying: { ...cell.keying, tolerance: v } })} />
+                                <ParamRow label="柔和" val={cell.keying.softness} min={0} max={100} defVal={10} onChange={(v) => updateCell({ keying: { ...cell.keying, softness: v } })} />
+                              </div>}
+                            </div>
+                          )}
                         </div>
                       );
                     })()}
@@ -3851,7 +3880,7 @@ export const AppConsole: React.FC = () => {
       {nativePort > 0 && (
         <div style={{ position: 'fixed', width: 1, height: 1, opacity: 0, pointerEvents: 'none', overflow: 'hidden' }}>
           <img ref={nativeStageImgRef} src={`http://127.0.0.1:${nativePort}/stage.mjpeg`} alt="" />
-          {panels.preview && preview.mode !== 'idle' && (
+          {!isMac && panels.preview && preview.mode !== 'idle' && (
             <img ref={nativePvwImgRef} src={`http://127.0.0.1:${nativePort}/preview.mjpeg`} alt="" />
           )}
         </div>

@@ -41,6 +41,24 @@ bool loadLibrary(std::string& outError) {
     outError = "未找到 libmpv-2.dll，请确保 libmpv-2.dll 与 SVP_Native_Core.exe 在同一目录下。";
     return false;
   }
+#elif defined(__APPLE__)
+  const char* candidates[] = {
+    "@executable_path/libmpv.2.dylib",
+    "@executable_path/libmpv.dylib",
+    "./libmpv.2.dylib",
+    "libmpv.2.dylib",
+    "libmpv.dylib",
+    "/opt/homebrew/lib/libmpv.2.dylib",
+    "/usr/local/lib/libmpv.2.dylib"
+  };
+  for (const char* name : candidates) {
+    g_lib = dlopen(name, RTLD_NOW);
+    if (g_lib) break;
+  }
+  if (!g_lib) {
+    outError = "Failed to load libmpv.2.dylib on macOS.";
+    return false;
+  }
 #else
   const char* candidates[] = { "libmpv.so.2", "libmpv.so", "libmpv.2.dylib" };
   for (const char* name : candidates) {

@@ -1,4 +1,4 @@
-name: Build SVP 3.0 Release Installers (Windows NSIS & macOS Universal DMG)
+name: Build SVP 3.0 Release Installers (Windows NSIS & macOS M-Chip / Intel DMG)
 
 on:
   push:
@@ -46,58 +46,66 @@ jobs:
           path: |
             release/*.exe
 
-  build-macos-universal:
-    if: false
-    name: macOS Universal Installer (Intel + Apple Silicon .dmg)
+  build-macos-arm64:
+    name: macOS Apple Silicon M-Chip Installer (.dmg — arm64 Native C++ Engine)
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Install libmpv (arm64)
+        run: brew install mpv
+      - name: Build Native C++ Background Engine (svp-engine arm64)
+        run: |
+          cmake -S native-core -B native-core/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64
+          cmake --build native-core/build --config Release --target svp-engine --parallel
+      - name: Bundle svp-engine & libmpv.2.dylib (arm64)
+        run: python3 scripts/bundle_mac_engine.py native-core/build/svp-engine resources/engine
       - run: npm install
-      - name: Build Universal Native Engine (arm64 + x64)
-        env:
-          MACOSX_DEPLOYMENT_TARGET: "10.13"
+      - name: Build Native N-API Probe Addon (arm64)
         run: |
           cd native
           npx node-gyp rebuild --arch=arm64
-          cp build/Release/svp_native_engine.node /tmp/svp_arm64.node
-          npx node-gyp rebuild --arch=x64
-          cp build/Release/svp_native_engine.node /tmp/svp_x64.node
-          lipo -create /tmp/svp_arm64.node /tmp/svp_x64.node -output build/Release/svp_native_engine.node
-          lipo -info build/Release/svp_native_engine.node
       - run: npm run build:renderer && npm run build:electron
-      - run: npx electron-builder --mac --universal --publish never
+      - name: Package macOS Apple Silicon M-Chip DMG
+        run: npx electron-builder --mac --arm64 --publish never -c.mac.artifactName="Stage-Visual-Player-3.0.0-macOS-AppleSilicon-M-Chip.\${ext}"
       - uses: actions/upload-artifact@v4
         with:
-          name: SVP-3.0-macOS-Universal-DMG
+          name: SVP-3.0-macOS-AppleSilicon-M-Chip-DMG
           path: |
             release/*.dmg
 
-  build-macos-legacy-10-13:
-    if: false
-    name: macOS Legacy Intel Installer (10.13.6+ High Sierra .dmg)
-    runs-on: macos-15
+  build-macos-intel-x64:
+    name: macOS Intel x64 Installer (.dmg — 10.13.6+ Compatible Native C++ Engine)
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+      - name: Install libmpv (x86_64)
+        run: brew install mpv
+      - name: Build Native C++ Background Engine (svp-engine x86_64)
+        run: |
+          cmake -S native-core -B native-core/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64
+          cmake --build native-core/build --config Release --target svp-engine --parallel
+      - name: Bundle svp-engine & libmpv.2.dylib (x86_64)
+        run: python3 scripts/bundle_mac_engine.py native-core/build/svp-engine resources/engine
       - run: npm install
-      - name: Pin Electron 22.3.27 for macOS 10.13.6 High Sierra runtime
+      - name: Pin Electron 22.3.27 for macOS 10.13.6+ High Sierra compatibility
         run: npm install --no-save electron@22.3.27
-      - name: Build x64 Native Engine (10.13 target)
+      - name: Build Native N-API Probe Addon (x64)
         env:
           MACOSX_DEPLOYMENT_TARGET: "10.13"
         run: |
           cd native
           npx node-gyp rebuild --arch=x64
       - run: npm run build:renderer && npm run build:electron
-      - name: Package macOS 10.13.6+ Intel DMG
-        run: npx electron-builder --mac --x64 --publish never -c.mac.artifactName="Stage-Visual-Player-3.0.0-macOS-10.13-Intel.\${ext}"
+      - name: Package macOS Intel x64 DMG
+        run: npx electron-builder --mac --x64 --publish never -c.mac.artifactName="Stage-Visual-Player-3.0.0-macOS-Intel-x64.\${ext}"
       - uses: actions/upload-artifact@v4
         with:
-          name: SVP-3.0-macOS-10.13.6-Intel-DMG
+          name: SVP-3.0-macOS-Intel-x64-DMG
           path: |
             release/*.dmg
