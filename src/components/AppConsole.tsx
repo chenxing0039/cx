@@ -373,8 +373,11 @@ export const AppConsole: React.FC = () => {
     playState: string;
     outputsActive: number;
     ltc: string;
+    vuL: number;
+    vuR: number;
+    vuSignal: boolean;
     layers: Record<string, { t: number; d: number; hasMedia: boolean; codec: string; hw: string }>;
-  }>({ fps: 60, playState: 'stopped', outputsActive: 0, ltc: '01:00:00:00', layers: {} });
+  }>({ fps: 60, playState: 'stopped', outputsActive: 0, ltc: '01:00:00:00', vuL: -60, vuR: -60, vuSignal: false, layers: {} });
 
   // Live DOM Refs (for 60fps canvas + in-place VU meter without React re-render lag)
   const stageCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -463,11 +466,52 @@ export const AppConsole: React.FC = () => {
           playState: String(ev.playState || 'stopped'),
           outputsActive: Number(ev.outputsActive || 0),
           ltc: String(ev.ltc || '01:00:00:00'),
+          vuL: Number(ev.vuL ?? -60),
+          vuR: Number(ev.vuR ?? -60),
+          vuSignal: Boolean(ev.vuSignal),
           layers: (ev.layers as Record<string, { t: number; d: number; hasMedia: boolean; codec: string; hw: string }>) || {}
         };
         if (ev.ltcRunning && typeof ev.ltc === 'string') {
           setLtcDisplay(ev.ltc);
           setExtTc(ev.ltc);
+        }
+      } else if (ev.type === 'cell_eof') {
+        const st = stateRef.current;
+        const curCue = st.cues[st.activeCueIdx];
+        if (!curCue || ev.cueId !== curCue.id) return;
+        const lid = String(ev.layerId || '');
+        const cell = st.cells[`${lid}_${curCue.id}`];
+        // 1) Check Cell-level playMode first
+        if (cell) {
+          if (cell.playMode === 'next_cue') {
+            triggerCue((st.activeCueIdx + 1) % st.cues.length);
+            return;
+          }
+          if (cell.playMode === 'jump_cue' && cell.jumpTargetCueId) {
+            const tIdx = st.cues.findIndex((c) => c.id === cell.jumpTargetCueId);
+            if (tIdx >= 0) { triggerCue(tIdx); return; }
+          }
+          if (cell.playMode === 'jump_media' && cell.jumpTargetMediaId) {
+            const key = `${lid}_${curCue.id}`;
+            setCells((prev) => ({ ...prev, [key]: { ...cell, mediaId: cell.jumpTargetMediaId } }));
+            window.setTimeout(() => triggerCue(st.activeCueIdx), 30);
+            return;
+          }
+          if (cell.playMode === 'stop_end') {
+            stopCue(st.activeCueIdx);
+            return;
+          }
+        }
+        // 2) Fallback to Cue-level endAction
+        if (curCue.endAction === 'next') {
+          triggerCue((st.activeCueIdx + 1) % st.cues.length);
+        } else if (curCue.endAction === 'jump' && curCue.jumpTargetCueId) {
+          const tIdx = st.cues.findIndex((c) => c.id === curCue.jumpTargetCueId);
+          if (tIdx >= 0) triggerCue(tIdx);
+        } else if (curCue.endAction === 'black') {
+          stopCue(st.activeCueIdx);
+        } else if (curCue.endAction === 'loop') {
+          resetCue(st.activeCueIdx);
         }
       } else if (ev.type === 'midi_note' && typeof ev.note === 'number') {
         const idx = ev.note % Math.max(1, stateRef.current.cues.length);
@@ -486,16 +530,9 @@ export const AppConsole: React.FC = () => {
     if (nativePortRef.current <= 0) return;
     const st = stateRef.current;
     const activeCue = st.cues[st.activeCueIdx];
-    let stageW = 1920, stageH = 1080;
-    if (st.screens.length > 0) {
-      let maxX = 1920, maxY = 1080;
-      st.screens.forEach((s) => {
-        maxX = Math.max(maxX, s.x + s.w);
-        maxY = Math.max(maxY, s.y + s.h);
-      });
-      stageW = Math.min(4096, Math.max(640, Math.round(maxX)));
-      stageH = Math.min(4096, Math.max(360, Math.round(maxY)));
-    }
+    // Fixed 3840x2160 stage coordinate space so dragging Screen #2 NEVER shifts/scales Screen #1!
+    const stageW = 3840;
+    const stageH = 2160;
     const dispList = displays;
     window.svpApi?.engineCmd?.({
       cmd: 'sync_scene',
@@ -522,6 +559,7 @@ export const AppConsole: React.FC = () => {
       cells: st.cells,
       media: st.allMedia.map((m) => {
         const po = m.params || {};
+        const rDir = po.direction ?? po.radarMode ?? 'horizontal';
         return {
           id: m.id, name: m.name, path: m.path || '', type: m.type,
           pattern: m.pattern || '', colorA: po.solidColor || po.color || m.colorA || '#ffffff',
@@ -531,7 +569,7 @@ export const AppConsole: React.FC = () => {
             safeFrameMargin: po.safeScale ? Math.max(2, (100 - po.safeScale) / 2) : 10,
             gridSize: 128,
             strobeHz: po.strobeHz ?? po.freq ?? 2,
-            radarMode: po.radarMode === 'vertical' ? 1 : po.radarMode === 'cross' ? 2 : po.radarMode === 'sector' ? 3 : 0,
+            radarMode: rDir === 'vertical' ? 1 : rDir === 'cross' ? 2 : rDir === 'sector' ? 3 : 0,
             radarSpeed: po.radarSpeed ?? po.speed ?? 0.5,
             breatheCount: Array.isArray(po.breatheColors) ? po.breatheColors.length : 4,
             breatheSpeed: po.breatheSpeed ?? po.speed ?? 0.35,
@@ -1353,34 +1391,30 @@ export const AppConsole: React.FC = () => {
           ctx.restore();
 
           if (nativePortRef.current > 0) {
-            // PURE NATIVE C++ GPU PREVIEW STREAM (ZERO Chromium <video> decoding!)
-            let stageW = 1920, stageH = 1080;
-            if (st.screens.length > 0) {
-              let maxX = 1920, maxY = 1080;
-              st.screens.forEach((s) => { maxX = Math.max(maxX, s.x + s.w); maxY = Math.max(maxY, s.y + s.h); });
-              stageW = Math.min(4096, Math.max(640, Math.round(maxX)));
-              stageH = Math.min(4096, Math.max(360, Math.round(maxY)));
-            }
+            // PURE NATIVE C++ GPU PREVIEW STREAM (Fixed 3840x2160 stage space so dragging Screen #2 NEVER shifts Screen #1!)
+            const stageW = 3840, stageH = 2160;
             const img = nativeStageImgRef.current;
             if (img && img.naturalWidth > 0) {
               ctx.drawImage(img, panX, panY, stageW * scale, stageH * scale);
             }
-            // Draw crisp interactive Layer wireframes & resize handles on top
+            // Draw crisp interactive Layer wireframes & resize handles on top (even if content hidden via Eye icon!)
             for (let li = st.layers.length - 1; li >= 0; li--) {
               const l = st.layers[li];
-              if (l.kind === 'audio' || !l.visible) continue;
+              if (l.kind === 'audio') continue;
               const x = panX + l.x * scale, y = panY + l.y * scale, w = l.w * scale, h = l.h * scale;
               const isSel = st.stageMode === 'layer' && st.selectedLayerIdx === li;
               ctx.save();
               ctx.translate(x + w / 2, y + h / 2);
               ctx.rotate(((l.rotation || 0) * Math.PI) / 180);
               ctx.translate(-w / 2, -h / 2);
-              ctx.strokeStyle = isSel ? '#3898ec' : 'rgba(148,163,184,0.32)';
+              if (!l.visible) ctx.setLineDash([4, 4]);
+              ctx.strokeStyle = isSel ? '#3898ec' : l.visible ? 'rgba(148,163,184,0.32)' : 'rgba(148,163,184,0.18)';
               ctx.lineWidth = isSel ? 2 : 1;
               ctx.strokeRect(0, 0, w, h);
-              if (l.showLabel) { ctx.fillStyle = isSel ? '#7dd3fc' : 'rgba(203,213,225,0.7)'; ctx.font = '600 10px monospace'; ctx.fillText(l.name, 6, 14); }
+              if (l.showLabel) { ctx.fillStyle = isSel ? '#7dd3fc' : 'rgba(203,213,225,0.7)'; ctx.font = '600 10px monospace'; ctx.fillText(l.visible ? l.name : `${l.name} (隐藏内容)`, 6, 14); }
               if (l.showCoords) { ctx.fillStyle = 'rgba(148,163,184,0.75)'; ctx.font = '9px monospace'; ctx.fillText(`(${l.x},${l.y}) ${l.w}×${l.h}`, 6, h - 6); }
               if (isSel && !l.locked) {
+                ctx.setLineDash([]);
                 ctx.fillStyle = '#3898ec';
                 [[0, 0], [w, 0], [0, h], [w, h]].forEach(([px, py]) => ctx.fillRect(px - 3.5, py - 3.5, 7, 7));
               }
@@ -1540,14 +1574,21 @@ export const AppConsole: React.FC = () => {
         }
       }
 
-      // 3) Real Stereo dB VU Meter (ONLY when actual audio is playing!)
+      // 3) Real Stereo dB VU Meter (Windows WASAPI Peak Meter in Native Mode, Web Audio fallback otherwise)
       vuAccum += dt;
-      if (vuAccum >= 0.09) {
+      if (vuAccum >= 0.08) {
         vuAccum = 0;
-        const realDb = getRealStereoDb();
-        let dbL = realDb.dbL, dbR = realDb.dbR, active = realDb.hasSignal;
+        let dbL = -60, dbR = -60, active = false;
+        if (nativePortRef.current > 0) {
+          const nt = nativeTelemetryRef.current;
+          dbL = nt.vuL;
+          dbR = nt.vuR;
+          active = nt.vuSignal && st.playState === 'playing' && st.masterVolume > 0;
+        } else {
+          const realDb = getRealStereoDb();
+          dbL = realDb.dbL; dbR = realDb.dbR; active = realDb.hasSignal;
+        }
         if (!active && st.playState === 'playing' && !st.hold && !st.blackout && st.masterVolume > 0 && activeCue) {
-          // Fallback for built-in test audio pattern (t6)
           const hasTestAudio = st.layers.some((l) => {
             if (l.muted || l.volume <= 0) return false;
             const c = st.cells[`${l.id}_${activeCue.id}`];
@@ -1579,6 +1620,20 @@ export const AppConsole: React.FC = () => {
           if (cdMeterLRef.current) cdMeterLRef.current.style.height = '0%';
           if (cdMeterRRef.current) cdMeterRRef.current.style.height = '0%';
           if (vuPeakRef.current) { vuPeakRef.current.textContent = '-∞ dB'; vuPeakRef.current.style.color = 'var(--text-muted)'; }
+        }
+
+        // Draw live preview thumbnail into top countdown miniThumbRef!
+        const mc = miniThumbRef.current;
+        if (mc) {
+          const mctx = mc.getContext('2d');
+          if (mctx) {
+            mctx.clearRect(0, 0, mc.width, mc.height);
+            if (st.playState !== 'stopped' && nativePortRef.current > 0 && nativeStageImgRef.current && nativeStageImgRef.current.naturalWidth > 0) {
+              mctx.drawImage(nativeStageImgRef.current, 0, 0, mc.width, mc.height);
+            } else if (st.playState !== 'stopped' && stageCanvasRef.current) {
+              mctx.drawImage(stageCanvasRef.current, 0, 0, mc.width, mc.height);
+            }
+          }
         }
       }
 
@@ -1746,11 +1801,44 @@ export const AppConsole: React.FC = () => {
           setLayers((prev) => prev.map((it, i) => (i === drag.idx ? { ...it, w: nw, h: nh } : it)));
         }
       } else if (drag.kind === 'screen') {
+        const s = st.screens[drag.idx]; if (!s) return;
+        const tX: Array<{ pos: number; kind: string }> = [{ pos: 0, kind: 'edge' }, { pos: 1920, kind: 'center' }];
+        const tY: Array<{ pos: number; kind: string }> = [{ pos: 0, kind: 'edge' }, { pos: 1080, kind: 'center' }];
+        st.screens.forEach((os, oi) => {
+          if (oi === drag.idx) return;
+          tX.push({ pos: os.x, kind: 'edge' }, { pos: os.x + os.w, kind: 'edge' }, { pos: os.x + os.w / 2, kind: 'center' });
+          tY.push({ pos: os.y, kind: 'edge' }, { pos: os.y + os.h, kind: 'edge' }, { pos: os.y + os.h / 2, kind: 'center' });
+        });
         if (drag.handle === 'move') {
-          const nx = Math.round(drag.ox + dx), ny = Math.round(drag.oy + dy);
+          let nx = Math.round(drag.ox + dx), ny = Math.round(drag.oy + dy);
+          if (st.snapEnabled) {
+            let bdx = 46, sx = nx, lx: any = null;
+            tX.forEach((t) => {
+              [[nx, t.pos], [nx + s.w, t.pos - s.w], [nx + s.w / 2, t.pos - s.w / 2]].forEach(([e0, sn]) => {
+                const d = Math.abs(e0 - t.pos); if (d < bdx) { bdx = d; sx = Math.round(sn); lx = { axis: 'x', pos: t.pos, kind: t.kind }; }
+              });
+            });
+            let bdy = 46, sy = ny, ly: any = null;
+            tY.forEach((t) => {
+              [[ny, t.pos], [ny + s.h, t.pos - s.h], [ny + s.h / 2, t.pos - s.h / 2]].forEach(([e0, sn]) => {
+                const d = Math.abs(e0 - t.pos); if (d < bdy) { bdy = d; sy = Math.round(sn); ly = { axis: 'y', pos: t.pos, kind: t.kind }; }
+              });
+            });
+            nx = sx; ny = sy;
+            if (lx) snapLinesRef.current.push(lx);
+            if (ly) snapLinesRef.current.push(ly);
+          }
           setScreens((prev) => prev.map((it, i) => (i === drag.idx ? { ...it, x: nx, y: ny } : it)));
         } else {
-          const nw = Math.max(128, Math.round(drag.ow + dx)), nh = Math.max(128, Math.round(drag.oh + dy));
+          let nw = Math.max(128, Math.round(drag.ow + dx)), nh = Math.max(128, Math.round(drag.oh + dy));
+          if (st.snapEnabled) {
+            let bdx = 42, sr: any = null;
+            tX.forEach((t) => { const d = Math.abs(s.x + nw - t.pos); if (d < bdx && t.pos - s.x >= 128) { bdx = d; sr = t; } });
+            if (sr) { nw = Math.round(sr.pos - s.x); snapLinesRef.current.push({ axis: 'x', pos: sr.pos, kind: sr.kind }); }
+            let bdy = 42, sb: any = null;
+            tY.forEach((t) => { const d = Math.abs(s.y + nh - t.pos); if (d < bdy && t.pos - s.y >= 128) { bdy = d; sb = t; } });
+            if (sb) { nh = Math.round(sb.pos - s.y); snapLinesRef.current.push({ axis: 'y', pos: sb.pos, kind: sb.kind }); }
+          }
           setScreens((prev) => prev.map((it, i) => (i === drag.idx ? { ...it, w: nw, h: nh, ledPitch: 'manual' } : it)));
         }
       }
@@ -1889,17 +1977,17 @@ export const AppConsole: React.FC = () => {
       name: `Screen ${idx}`,
       x: last ? last.x + last.w : 0,
       y: 0,
-      w: 2816,
-      h: 768,
+      w: 1920,
+      h: 1080,
       rotation: 0,
-      ledPitch: 'p3.91',
-      widthM: 11,
+      ledPitch: 'manual',
+      widthM: 6,
       heightM: 3,
-      showGrid: true,
+      showGrid: false,
       gridW: 128,
       gridH: 128,
-      displayId: displays[1]?.id ?? null,
-      outputLabel: displays[1]?.label ?? '未分配',
+      displayId: null,
+      outputLabel: '未指派',
       showLabel: true,
       showCoords: true,
       color: createDefaultColor()
@@ -1908,6 +1996,24 @@ export const AppConsole: React.FC = () => {
     setSelectedScreenIdx(screens.length);
     setStageMode('screen');
     setInspectorTarget('screen');
+  };
+
+  const reorderCues = (fromIdx: number, toIdx: number) => {
+    if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= cues.length || toIdx >= cues.length) return;
+    const activeId = cues[activeCueIdx]?.id;
+    const selectedId = cues[selectedCueIdx]?.id;
+    const next = [...cues];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    setCues(next);
+    if (activeId) {
+      const ni = next.findIndex((c) => c.id === activeId);
+      if (ni >= 0) setActiveCueIdx(ni);
+    }
+    if (selectedId) {
+      const si = next.findIndex((c) => c.id === selectedId);
+      if (si >= 0) setSelectedCueIdx(si);
+    }
   };
 
   const insertCueAt = (pos: number) => {
@@ -2076,6 +2182,34 @@ export const AppConsole: React.FC = () => {
 
         {/* Movable V1 Countdown Card */}
         <div ref={cdTrackRef} className="flex-1 h-full relative mx-3 overflow-visible min-w-[260px]">
+          {(() => {
+            // Focus selected cell if it belongs to the active Cue, otherwise default to topmost non-empty Layer in active Cue!
+            let focusLayer: LayerConfig | null = null;
+            let focusMedia: MediaItem | null = null;
+            if (activeCue) {
+              if (inspectorTarget === 'cell' && selectedCell.cueIdx === activeCueIdx) {
+                const scell = getCell(selectedCell.layerIdx, activeCueIdx);
+                const sm = scell ? findMedia(scell.mediaId) : null;
+                if (sm && layers[selectedCell.layerIdx]) {
+                  focusLayer = layers[selectedCell.layerIdx];
+                  focusMedia = sm;
+                }
+              }
+              if (!focusMedia) {
+                for (let i = 0; i < layers.length; i++) {
+                  const l = layers[i];
+                  if (l.kind === 'audio') continue;
+                  const c = getCell(i, activeCueIdx);
+                  const m = c ? findMedia(c.mediaId) : null;
+                  if (m) { focusLayer = l; focusMedia = m; break; }
+                }
+              }
+            }
+            const nInfo = focusLayer && nativePort > 0 ? nativeTelemetryRef.current.layers[focusLayer.id] : null;
+            const focusElapsed = playState === 'stopped' ? 0 : (nInfo?.hasMedia ? nInfo.t : (focusLayer?.elapsed ?? activeCue?.elapsed ?? 0));
+            const focusDur = (nInfo?.hasMedia && nInfo.d > 0) ? nInfo.d : (focusMedia?.duration || activeCue?.duration || 0);
+            const focusRem = Math.max(0, focusDur - focusElapsed);
+            return (
           <div
             onMouseDown={(e) => {
               e.stopPropagation();
@@ -2089,21 +2223,25 @@ export const AppConsole: React.FC = () => {
             }}
             className="app-no-drag absolute top-[11px] h-[50px] px-3 rounded border flex items-center gap-3 cursor-grab active:cursor-grabbing"
             style={{ left: cdLeft, background: 'var(--bg-input)', borderColor: cdColors.border }}>
-            <div className="w-11 h-7 rounded-sm bg-black border overflow-hidden shrink-0" style={{ borderColor: 'var(--border-strong)' }}>
-              <canvas ref={miniThumbRef} width={44} height={28} className="w-full h-full" />
+            <div className="w-11 h-7 rounded-sm bg-black border overflow-hidden shrink-0 relative" style={{ borderColor: 'var(--border-strong)' }}>
+              {focusMedia?.thumbUrl && playState === 'stopped' ? (
+                <img src={focusMedia.thumbUrl} alt="" className="w-full h-full object-cover" />
+              ) : (
+                <canvas ref={miniThumbRef} width={44} height={28} className="w-full h-full" />
+              )}
             </div>
-            <div className="w-[96px] min-w-0">
-              <div className="text-[11px] font-semibold truncate">{playState === 'stopped' ? '未播放...' : (activeCue?.name || activeCue?.title || '未播放...')}</div>
-              <div className="text-[10px] mono" style={{ color: 'var(--text-muted)' }}>{activeCue?.title || 'Cue 01'}</div>
+            <div className="w-[104px] min-w-0">
+              <div className="text-[11px] font-semibold truncate">{focusMedia ? focusMedia.name : (playState === 'stopped' ? '未播放...' : (activeCue?.name || activeCue?.title || '未播放...'))}</div>
+              <div className="text-[10px] mono truncate" style={{ color: 'var(--text-muted)' }}>{focusLayer ? `${activeCue?.title || ''} · ${focusLayer.name}` : (activeCue?.title || 'Cue 01')}</div>
             </div>
             <div className="h-7 w-px" style={{ background: 'var(--border-subtle)' }} />
             <div>
               <div className="text-[9px] leading-none mb-0.5" style={{ color: 'var(--text-muted)' }}>倒计时</div>
-              <div className="mono text-[17px] font-bold leading-none" style={{ color: playState === 'stopped' ? 'var(--text-muted)' : cdRem <= 5 ? cdColors.urgent : cdRem <= 10 ? cdColors.warn : cdColors.normal }}>{fmtHMS(cdRem)}</div>
+              <div className="mono text-[17px] font-bold leading-none" style={{ color: playState === 'stopped' ? 'var(--text-muted)' : focusRem <= 5 ? cdColors.urgent : focusRem <= 10 ? cdColors.warn : cdColors.normal }}>{fmtHMS(focusRem)}</div>
             </div>
             <div className="pl-0.5">
               <div className="text-[9px] leading-none mb-0.5" style={{ color: 'var(--text-muted)' }}>已播时长</div>
-              <div className="mono text-xs font-semibold leading-none mt-1" style={{ color: 'var(--text-secondary)' }}>{fmtHMS(playState === 'stopped' ? 0 : (activeCue?.elapsed || 0))}</div>
+              <div className="mono text-xs font-semibold leading-none mt-1" style={{ color: 'var(--text-secondary)' }}>{fmtHMS(focusElapsed)}</div>
             </div>
             <div className="flex items-end gap-0.5 h-7">
               <div className="w-1 h-full rounded-sm overflow-hidden flex flex-col justify-end" style={{ background: '#1c1e24' }}><div ref={cdMeterLRef} className="w-full" style={{ height: '0%', background: '#22c55e' }} /></div>
@@ -2126,6 +2264,8 @@ export const AppConsole: React.FC = () => {
               </div>
             )}
           </div>
+            );
+          })()}
         </div>
 
         {/* Right Controls + Native Frameless Window Controls */}
@@ -2493,6 +2633,14 @@ export const AppConsole: React.FC = () => {
                         const isPvwCue = preview.mode === 'cue' && preview.cueIdx === cIdx;
                         return (
                           <th key={cue.id}
+                            draggable
+                            onDragStart={(e) => { e.dataTransfer.setData('text/svp-cue-reorder', String(cIdx)); }}
+                            onDragOver={(e) => e.preventDefault()}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              const fromRaw = e.dataTransfer.getData('text/svp-cue-reorder');
+                              if (fromRaw !== '') reorderCues(Number(fromRaw), cIdx);
+                            }}
                             onClick={() => { setInspectorTarget('cue'); setSelectedCueIdx(cIdx); }}
                             onDoubleClick={() => triggerCue(cIdx)}
                             onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setSelectedCueIdx(cIdx); setInspectorTarget('cue'); setCtxMenu({ kind: 'cue', cIdx, x: e.clientX, y: e.clientY }); }}
@@ -2515,7 +2663,7 @@ export const AppConsole: React.FC = () => {
                             </div>
                             {(cue.name || cue.ltcEnabled) && (
                               <div className="flex items-center justify-between gap-1 mt-0.5 min-h-[14px]">
-                                <span className="text-[10px] truncate" style={{ color: 'var(--text-secondary)' }}>{cue.name}</span>
+                                <span className="truncate font-medium" style={{ color: cue.nameColor || 'var(--text-secondary)', fontSize: `${cue.nameSize || 11}px` }}>{cue.name}</span>
                                 {cue.ltcEnabled && <span className="mono text-[8px] px-1 rounded shrink-0" style={{ background: 'rgba(34,197,94,0.16)', color: 'var(--ok)' }}>TC</span>}
                               </div>
                             )}
@@ -2541,6 +2689,28 @@ export const AppConsole: React.FC = () => {
                           )}
                           <tr>
                             <td
+                              draggable={!l.locked}
+                              onDragStart={(e) => {
+                                if (l.locked) { e.preventDefault(); return; }
+                                e.dataTransfer.setData('text/svp-layer-reorder', String(lIdx));
+                              }}
+                              onDragOver={(e) => e.preventDefault()}
+                              onDrop={(e) => {
+                                e.preventDefault();
+                                const raw = e.dataTransfer.getData('text/svp-layer-reorder');
+                                if (raw !== '') {
+                                  const src = Number(raw);
+                                  if (src !== lIdx && layers[src] && !layers[src].locked && !l.locked && layers[src].kind === l.kind) {
+                                    setLayers((prev) => {
+                                      const cp = [...prev];
+                                      const [mv] = cp.splice(src, 1);
+                                      cp.splice(lIdx, 0, mv);
+                                      return cp;
+                                    });
+                                    setSelectedLayerIdx(lIdx);
+                                  }
+                                }
+                              }}
                               onClick={() => { setInspectorTarget('layer'); setSelectedLayerIdx(lIdx); }}
                               className="w-[152px] min-w-[152px] max-w-[152px] border rounded p-2 cursor-pointer"
                               style={{ background: isSelL ? 'var(--accent-soft)' : 'var(--bg-surface)', borderColor: isSelL ? 'var(--accent)' : 'var(--border-subtle)' }}>
@@ -2549,9 +2719,9 @@ export const AppConsole: React.FC = () => {
                                 <span className="text-[11px] font-semibold truncate">{l.name}</span>
                               </div>
                               <div className="flex items-center gap-2.5 mt-1.5" onClick={(e) => e.stopPropagation()}>
-                                <button onClick={() => setLayers((p) => p.map((x, i) => (i === lIdx ? { ...x, locked: !x.locked } : x)))} style={{ color: l.locked ? 'var(--warn)' : 'var(--text-muted)' }}>🔒</button>
-                                {!isAudio && <button onClick={() => setLayers((p) => p.map((x, i) => (i === lIdx ? { ...x, visible: !x.visible } : x)))} style={{ color: l.visible ? 'var(--accent)' : 'var(--text-muted)' }}>👁</button>}
-                                <button onClick={() => setLayers((p) => p.map((x, i) => (i === lIdx ? { ...x, muted: !x.muted } : x)))} style={{ color: l.muted ? 'var(--danger)' : 'var(--text-secondary)' }}>{l.muted ? '🔇' : '🔊'}</button>
+                                <button title={l.locked ? '已锁定（不可编辑/拖动）' : '已解锁（可编辑/拖动）'} onClick={() => setLayers((p) => p.map((x, i) => (i === lIdx ? { ...x, locked: !x.locked } : x)))} style={{ color: l.locked ? 'var(--warn)' : 'var(--text-muted)' }}>{l.locked ? '🔒' : '🔓'}</button>
+                                {!isAudio && <button title={l.visible ? '内容显示中（点击仅隐藏内容）' : '内容已隐藏'} onClick={() => setLayers((p) => p.map((x, i) => (i === lIdx ? { ...x, visible: !x.visible } : x)))} style={{ color: l.visible ? 'var(--accent)' : 'var(--text-muted)', opacity: l.visible ? 1 : 0.45 }}>👁</button>}
+                                <button title={l.muted ? '已静音（画面保留）' : '声音开启'} onClick={() => setLayers((p) => p.map((x, i) => (i === lIdx ? { ...x, muted: !x.muted } : x)))} style={{ color: l.muted ? 'var(--danger)' : 'var(--text-secondary)' }}>{l.muted ? '🔇' : '🔊'}</button>
                                 <span className="ml-auto mono text-[9px]" style={{ color: 'var(--text-muted)' }}>{isAudio ? `${l.volume}%` : `${l.opacity}%`}</span>
                               </div>
                             </td>
@@ -2803,15 +2973,35 @@ export const AppConsole: React.FC = () => {
                         <div className="space-y-2.5">
                           <div className="flex items-center gap-2"><span className="w-16 text-[11px]" style={{ color: 'var(--text-secondary)' }}>Cue 名称</span><input value={cue.title} onChange={(e) => updateCue({ title: e.target.value })} className="flex-1 pro-input" /></div>
                           <div className="flex items-center gap-2"><span className="w-16 text-[11px]" style={{ color: 'var(--text-secondary)' }}>节目名</span><input value={cue.name} onChange={(e) => updateCue({ name: e.target.value })} className="flex-1 pro-input" /></div>
+                          <div className="p-2 rounded border space-y-1.5" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span style={{ color: 'var(--text-secondary)' }}>文字颜色</span>
+                              <div className="flex items-center gap-1">
+                                {['#eceef2', '#38bdf8', '#34d399', '#fbbf24', '#fb7185', '#a78bfa', '#22d3ee', '#fb923c'].map((hex) => (
+                                  <button key={hex} onClick={() => updateCue({ nameColor: hex })} className="w-4 h-4 rounded-sm" style={{ background: hex, outline: (cue.nameColor || '#eceef2') === hex ? '2px solid #fff' : 'none' }} />
+                                ))}
+                              </div>
+                            </div>
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span style={{ color: 'var(--text-secondary)' }}>文字字号</span>
+                              <select value={cue.nameSize || 11} onChange={(e) => updateCue({ nameSize: Number(e.target.value) })} className="pro-select w-24">
+                                {[10, 11, 12, 14, 16].map((sz) => <option key={sz} value={sz}>{sz} px</option>)}
+                              </select>
+                            </div>
+                          </div>
                           <div className="rounded border overflow-hidden" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
                             <button onClick={() => toggleAcc('cuePalette')} className="w-full px-3 py-2 flex items-center justify-between text-[11px] font-semibold"><span>预设颜色</span><span>{acc.cuePalette ? '▾' : '▸'}</span></button>
                             {acc.cuePalette && <div className="p-2.5 grid grid-cols-6 gap-1.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>{CUE_PALETTE.map((hex) => <button key={hex} onClick={() => updateCue({ color: hex })} className="h-6 rounded" style={{ background: hex, outline: cue.color === hex ? '2px solid #fff' : 'none' }} />)}</div>}
                           </div>
                           <div className="p-2.5 rounded border space-y-2" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
                             <label className="flex items-center justify-between text-[11px] font-semibold"><span>Timecode 时间码触发</span><input type="checkbox" checked={cue.ltcEnabled} onChange={(e) => updateCue({ ltcEnabled: e.target.checked })} /></label>
-                            <div className="flex items-center gap-1.5">
-                              <input value={cue.tc} onChange={(e) => updateCue({ tc: e.target.value })} className="pro-input mono flex-1 text-center font-semibold" />
-                              <button onClick={() => updateCue({ tc: extTc, ltcEnabled: true })} className="px-2 py-1 pro-btn text-[10px]">取当前时码</button>
+                            <input value={cue.tc} onChange={(e) => updateCue({ tc: e.target.value })} placeholder="01:00:00:00" className="pro-input mono w-full text-center font-semibold" />
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span style={{ color: 'var(--text-secondary)' }}>时码丢失/暂停时</span>
+                              <select value={cue.tcLossAction || 'continue'} onChange={(e) => updateCue({ tcLossAction: e.target.value as 'continue' | 'pause' })} className="pro-select w-28">
+                                <option value="continue">继续播放</option>
+                                <option value="pause">跟随暂停</option>
+                              </select>
                             </div>
                           </div>
                           <div className="flex items-center gap-1.5">
@@ -3012,8 +3202,24 @@ export const AppConsole: React.FC = () => {
                         />
                       </div>
 
-                      {/* Cue Rows List */}
-                      <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
+                      {/* Cue Rows List (Compact + Keyboard Up/Down + Mouse Drag-Reorder synced with Run Show!) */}
+                      <div
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === 'ArrowUp') {
+                            e.preventDefault();
+                            setSelectedCueIdx((s) => Math.max(0, s - 1));
+                            setInspectorTarget('cue');
+                          } else if (e.key === 'ArrowDown') {
+                            e.preventDefault();
+                            setSelectedCueIdx((s) => Math.min(cues.length - 1, s + 1));
+                            setInspectorTarget('cue');
+                          } else if (e.key === 'Enter') {
+                            e.preventDefault();
+                            triggerCue(selectedCueIdx);
+                          }
+                        }}
+                        className="flex-1 overflow-y-auto p-1.5 space-y-1 outline-none">
                         {filtered.map(({ c, idx }) => {
                           const isAct = idx === activeCueIdx;
                           const isLive = isAct && playState === 'playing';
@@ -3021,17 +3227,25 @@ export const AppConsole: React.FC = () => {
                           const numStr = String(idx + 1).padStart(2, '0');
                           return (
                             <div key={c.id}
+                              draggable
+                              onDragStart={(e) => { e.dataTransfer.setData('text/svp-cue-reorder', String(idx)); }}
+                              onDragOver={(e) => e.preventDefault()}
+                              onDrop={(e) => {
+                                e.preventDefault();
+                                const fromRaw = e.dataTransfer.getData('text/svp-cue-reorder');
+                                if (fromRaw !== '') reorderCues(Number(fromRaw), idx);
+                              }}
                               onClick={() => { setSelectedCueIdx(idx); setInspectorTarget('cue'); }}
                               onDoubleClick={() => triggerCue(idx)}
-                              className="px-2 py-2 rounded-lg border flex items-center gap-2 cursor-pointer transition-colors"
+                              className="px-2 py-1 rounded border flex items-center gap-1.5 cursor-pointer transition-colors"
                               style={{
-                                background: isAct ? 'rgba(139,92,246,0.16)' : isSel ? 'rgba(56,152,236,0.08)' : '#12151e',
-                                borderColor: isAct ? '#e2e8f0' : `${c.color}88`,
-                                boxShadow: isAct ? `0 0 0 1px ${c.color}66` : 'none'
+                                background: isAct ? 'rgba(139,92,246,0.16)' : isSel ? 'rgba(56,152,236,0.12)' : '#12151e',
+                                borderColor: isSel ? '#38bdf8' : isAct ? '#e2e8f0' : `${c.color}77`,
+                                boxShadow: isAct ? `0 0 0 1px ${c.color}55` : 'none'
                               }}>
                               <button
                                 onClick={(e) => { e.stopPropagation(); triggerCue(idx); }}
-                                className="px-2.5 py-1 rounded-md text-[11px] font-bold shrink-0"
+                                className="px-2 py-0.5 rounded text-[10px] font-bold shrink-0"
                                 style={{
                                   background: isLive ? c.color : 'rgba(15,18,26,0.9)',
                                   color: isLive ? '#000' : c.color,
@@ -3039,15 +3253,12 @@ export const AppConsole: React.FC = () => {
                                 }}>
                                 {isLive ? '⏸' : 'Go'}
                               </button>
-                              <span className="mono text-[11px] font-bold w-6 shrink-0" style={{ color: c.color }}>{isLive ? `▶${numStr}` : numStr}</span>
-                              <div className="min-w-0 flex-1">
-                                <div className="text-[11px] font-semibold truncate text-white">{c.name || c.title}</div>
-                                <div className="mono text-[9px] flex items-center gap-2 mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                                  <span>{c.tc}</span>
-                                  <span>({fmtMS(c.duration)})</span>
-                                </div>
+                              <span className="mono text-[10px] font-bold w-5 shrink-0" style={{ color: c.color }}>{isLive ? `▶${numStr}` : numStr}</span>
+                              <div className="min-w-0 flex-1 flex items-center justify-between gap-1.5">
+                                <span className="font-semibold truncate" style={{ color: c.nameColor || '#ffffff', fontSize: `${c.nameSize || 11}px` }}>{c.name || c.title}</span>
+                                <span className="mono text-[9px] shrink-0" style={{ color: 'var(--text-muted)' }}>{c.tc}</span>
                               </div>
-                              <span className="mono text-[9px] px-1.5 py-0.5 rounded border shrink-0"
+                              <span className="mono text-[8px] px-1 py-0.5 rounded border shrink-0"
                                 style={{
                                   borderColor: c.endAction === 'loop' ? '#38bdf8' : c.endAction === 'hold' ? '#f59e0b' : 'var(--border-strong)',
                                   color: c.endAction === 'loop' ? '#38bdf8' : c.endAction === 'hold' ? '#fbbf24' : 'var(--text-secondary)'

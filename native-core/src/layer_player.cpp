@@ -137,6 +137,8 @@ bool LayerPlayer::loadFile(const std::string& utf8Path, bool autoPlay) {
   duration_ = 0.0;
   hasMedia_ = true;
   hasFrame_ = false;
+  eofReached_ = false;
+  eofReported = false;
 
   int pauseFlag = autoPlay ? 0 : 1;
   a.set_property(mpv_, "pause", MPV_FORMAT_FLAG, &pauseFlag);
@@ -260,10 +262,13 @@ void LayerPlayer::updateAndRenderToFbo() {
 
   if (!hasMedia_) return;
 
-  // Read live time/duration/video size from mpv
+  // Read live time/duration/eof/video size from mpv
   double t = 0.0, d = 0.0;
+  int eofFlag = 0;
   if (a.get_property(mpv_, "time-pos", MPV_FORMAT_DOUBLE, &t) >= 0) timePos_ = t;
   if (a.get_property(mpv_, "duration", MPV_FORMAT_DOUBLE, &d) >= 0 && d > 0.0) duration_ = d;
+  if (a.get_property(mpv_, "eof-reached", MPV_FORMAT_FLAG, &eofFlag) >= 0) eofReached_ = (eofFlag != 0);
+  else eofReached_ = false;
 
   int64_t vw = 0, vh = 0;
   a.get_property(mpv_, "dwidth", MPV_FORMAT_INT64, &vw);

@@ -3,6 +3,10 @@
 #include <cmath>
 #include <cstdio>
 
+#ifdef _WIN32
+#include <dwmapi.h>
+#endif
+
 namespace svp {
 
 static constexpr const char* kScreenBlitVert = R"GLSL(
@@ -178,7 +182,8 @@ bool OutputManager::openOutputOnMonitor(GLFWwindow* mainWindow, int monitorIndex
   slot.window = win;
 
   glfwMakeContextCurrent(win);
-  glfwSwapInterval(0);
+  // Enable VSync on first output window to eliminate horizontal tearing & strobe desync!
+  glfwSwapInterval(slots_.empty() ? 1 : 0);
 
   slot.program = makeScreenBlitProgram();
   const float verts[] = {
@@ -275,7 +280,11 @@ void OutputManager::presentAll(
   bool blackout
 ) {
   if (slots_.empty()) return;
-  glFlush();
+  glFinish();
+#ifdef _WIN32
+  // Lock frame flip to Windows DWM VBlank so extended screens & strobe never tear or desync
+  DwmFlush();
+#endif
 
   for (auto it = slots_.begin(); it != slots_.end(); ) {
     if (!it->window || glfwWindowShouldClose(it->window)) {

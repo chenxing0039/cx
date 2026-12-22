@@ -97,6 +97,7 @@ public:
   double currentTime() const { return timePos_; }
   double duration() const { return duration_; }
   bool isPaused() const { return paused_; }
+  bool isEofReached() const { return eofReached_; }
   const std::string& filePath() const { return filePath_; }
   const std::string& fileName() const { return fileName_; }
   const std::string& codecName() const { return codecName_; }
@@ -104,6 +105,7 @@ public:
 
   // Currently loaded media ID (for Cue switching & Pattern rendering)
   std::string activeMediaId;
+  bool eofReported = false;
 
   LayerParams params;
 
@@ -123,6 +125,7 @@ private:
   bool hasMedia_ = false;
   bool hasFrame_ = false;
   bool paused_ = true;
+  bool eofReached_ = false;
   double timePos_ = 0.0;
   double duration_ = 0.0;
 

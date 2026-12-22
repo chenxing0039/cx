@@ -184,6 +184,7 @@ int main() {
   MidiInput midi;
   BackupSync backup;
   LtcGenerator ltc;
+  AudioPeakMeter peakMeter;
 
   compositor.init(1920, 1080);
   patternRenderer.init();
@@ -602,14 +603,29 @@ int main() {
           if (mit != mediaMap.end()) media = &mit->second;
         }
       }
+      bool isLoop = cell ? (cell->playMode == PlayEndAction::Loop) : true;
       lp->syncAudioAndSpeed(
         masterVolume,
         cell ? cell->muted : false,
         cell ? cell->volume : 100.0f,
         cell ? cell->speed : 1.0f,
-        cell ? (cell->playMode == PlayEndAction::Loop) : true
+        isLoop
       );
       lp->updateAndRenderToFbo();
+
+      // Detect real EOF / trimOut for non-looping cells and notify UI once so next_cue / jump_cue / stop_end fire!
+      if (playState == "playing" && !isLoop && lp->hasMedia() && !lp->eofReported) {
+        bool hitTrimOut = (cell && cell->trimOut > 0.1 && lp->currentTime() >= cell->trimOut);
+        if (lp->isEofReached() || hitTrimOut) {
+          lp->eofReported = true;
+          emitJson({
+            {"type", "cell_eof"},
+            {"layerId", lp->params.id},
+            {"cueId", activeCueId}
+          });
+        }
+      }
+
       renderSlots.push_back({ lp.get(), cell, media });
     }
 
@@ -620,7 +636,7 @@ int main() {
 
     compositor.renderStage(renderSlots, patternRenderer, masterBrightness, static_cast<float>(now));
 
-    // 4. Present 4K uncompressed shared VRAM texture to ALL physical extended outputs (0ms sync!)
+    // 4. Present 4K uncompressed shared VRAM texture to ALL physical extended outputs (0ms sync, DwmFlush tear-free!)
     GLuint outTex = hold ? compositor.holdTexture() : compositor.liveTexture();
     outputs.presentAll(hiddenWin, outTex, compositor.width(), compositor.height(), screens, blackout);
 
@@ -668,9 +684,11 @@ int main() {
       }
     }
 
-    // 6. Emit lightweight telemetry to Electron UI every 60ms
-    if (now - lastTelemetry >= 0.06) {
+    // 6. Emit lightweight telemetry + real WASAPI VU meter to Electron UI every 50ms
+    if (now - lastTelemetry >= 0.05) {
       lastTelemetry = now;
+      float vuL = -60.0f, vuR = -60.0f;
+      bool vuSig = (playState == "playing") && peakMeter.readDb(vuL, vuR);
       json jLayers = json::object();
       for (const auto& lp : layers) {
         if (!lp) continue;
@@ -689,14 +707,19 @@ int main() {
         {"outputsActive", outputs.activeCount()},
         {"ltc", ltc.formatTimecode()},
         {"ltcRunning", ltc.isRunning()},
+        {"vuL", vuL},
+        {"vuR", vuR},
+        {"vuSignal", vuSig},
         {"backupSent", backup.sentCount()},
         {"backupRecv", backup.recvCount()},
         {"layers", jLayers}
       });
     }
 
-    // Pace cleanly around 60fps when no output VSync is blocking
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    // Pace cleanly around 60fps ONLY when no physical output is active (DwmFlush paces active outputs!)
+    if (outputs.activeCount() == 0) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(14));
+    }
   }
 
   // Clean shutdown

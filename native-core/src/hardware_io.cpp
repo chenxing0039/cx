@@ -11,6 +11,8 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <mmsystem.h>
+#include <mmdeviceapi.h>
+#include <endpointvolume.h>
 #endif
 
 namespace svp {
@@ -308,6 +310,60 @@ void LtcGenerator::audioThreadFunc() {
   waveOutReset(hOut);
   for (int i = 0; i < 2; ++i) waveOutUnprepareHeader(hOut, &hdrs[i], sizeof(WAVEHDR));
   waveOutClose(hOut);
+#endif
+}
+
+// ==================== WINDOWS CORE AUDIO WASAPI PEAK METER ====================
+AudioPeakMeter::AudioPeakMeter() {
+#ifdef _WIN32
+  HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  comInit_ = SUCCEEDED(hr);
+  IMMDeviceEnumerator* enumerator = nullptr;
+  if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), reinterpret_cast<void**>(&enumerator))) && enumerator) {
+    IMMDevice* device = nullptr;
+    if (SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device)) && device) {
+      IAudioMeterInformation* meter = nullptr;
+      if (SUCCEEDED(device->Activate(__uuidof(IAudioMeterInformation), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&meter))) && meter) {
+        meter_ = meter;
+      }
+      device->Release();
+    }
+    enumerator->Release();
+  }
+#endif
+}
+
+AudioPeakMeter::~AudioPeakMeter() {
+#ifdef _WIN32
+  if (meter_) {
+    static_cast<IAudioMeterInformation*>(meter_)->Release();
+    meter_ = nullptr;
+  }
+  if (comInit_) CoUninitialize();
+#endif
+}
+
+bool AudioPeakMeter::readDb(float& outDbL, float& outDbR) {
+  outDbL = -60.0f;
+  outDbR = -60.0f;
+#ifdef _WIN32
+  if (!meter_) return false;
+  auto* m = static_cast<IAudioMeterInformation*>(meter_);
+  UINT chCount = 0;
+  float peaks[2] = { 0.0f, 0.0f };
+  if (SUCCEEDED(m->GetMeteringChannelCount(&chCount)) && chCount >= 2) {
+    if (FAILED(m->GetChannelsPeakValues(2, peaks))) return false;
+  } else {
+    float p = 0.0f;
+    if (FAILED(m->GetPeakValue(&p))) return false;
+    peaks[0] = peaks[1] = p;
+  }
+  if (peaks[0] < 0.0005f && peaks[1] < 0.0005f) return false;
+  outDbL = std::max(-60.0f, 20.0f * std::log10(std::max(0.0001f, peaks[0])));
+  outDbR = std::max(-60.0f, 20.0f * std::log10(std::max(0.0001f, peaks[1])));
+  return true;
+#else
+  return false;
 #endif
 }
 

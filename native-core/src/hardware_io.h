@@ -104,4 +104,18 @@ private:
   std::thread audioThread_;
 };
 
+// 4. Real Windows Core Audio WASAPI Stereo Peak Meter (IAudioMeterInformation)
+class AudioPeakMeter {
+public:
+  AudioPeakMeter();
+  ~AudioPeakMeter();
+
+  // Returns real stereo peak in dBFS (-60..0) and whether signal > -59dB
+  bool readDb(float& outDbL, float& outDbR);
+
+private:
+  void* meter_ = nullptr; // IAudioMeterInformation*
+  bool comInit_ = false;
+};
+
 } // namespace svp

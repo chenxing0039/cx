@@ -141,9 +141,12 @@ export interface CueConfig {
   id: string;
   title: string;
   name: string;
+  nameColor?: string;
+  nameSize?: number;
   section: string;
   tc: string;
   ltcEnabled: boolean;
+  tcLossAction?: 'continue' | 'pause';
   fadeIn: number;
   fadeOut: number;
   endAction: CueEndAction;

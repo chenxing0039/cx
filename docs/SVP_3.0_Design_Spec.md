@@ -325,3 +325,23 @@
    - **真 3 套主题**（演播暗夜 / 钛金灰蓝 / 剧场暖钨）视觉区分鲜明，**真 5 国语言**（简中/繁中/英/韩/日）与 **真实 WASAPI 声卡 / WinMM MIDI / 48kHz LTC** 全部打通。
 3. **一体化 Windows x64 NSIS 安装包 (`.github/workflows/build-beta.yml` + `electron-builder.yml`)**：
    - CI 自动使用 MSVC 2022 编译 `svp-engine.exe` 并同官方 `libmpv-2.dll` 一起打包进 `resources/engine/`，生成单一标准 Windows NSIS 安装程序 `Stage Visual Player Setup 3.0.0.exe`。
+
+## 24. 合体版实机全面精修（防撕裂 VSync/DwmFlush、Cue/单元格结束跳转、WASAPI 真电平表、雷达全模式、多屏隔离与吸附、CueList Pro 紧凑双向排序）
+
+针对合体版实机测试反馈的 13 项细节，完成底层原生 C++ 引擎与前端控台同步修复：
+
+1. **根治扩展输出画面撕裂与频闪不同步 (`output_manager.cpp` + `engine_main.cpp`)**：
+   - 为物理输出开启主输出 VSync (`glfwSwapInterval(1)`) 并在呈帧前调用 `glFinish()` + Windows `DwmFlush()` 锁定 DWM 垂直消隐期（VBlank），彻底消除画面撕裂与频闪测试不同步。
+2. **修复 Cue 与单元格播放结束行为 (`layer_player.cpp` + `engine_main.cpp` + `AppConsole.tsx`)**：
+   - `libmpv` 实时上报 `eof-reached`（及入/出点 `trimOut`），发送 `cell_eof` 事件到控台，完整生效单元格 `next_cue / jump_cue / jump_media / stop_end` 与 Cue `next / jump / black / loop`。
+3. **修复舞台预览区真实立体声 dB 音柱 (`hardware_io.cpp` + `engine_main.cpp`)**：
+   - 在原生引擎中接入 Windows Core Audio `IAudioMeterInformation` 硬件级 WASAPI 峰值采集，将真实左右声道 dBFS 实时推送至舞台音柱与顶栏迷你电平条。
+4. **修复雷达扫描全部 4 种模式**：修正 `params.direction` 到原生引擎 `radarMode` 的映射，横向 / 纵向 / 横纵同时 / 平滑扇形全部实时生效。
+5. **多屏幕坐标隔离、吸附与默认值**：
+   - 新建屏幕默认 **1920×1080** 且 **不自动指派物理输出（`displayId: null`）**，完全由用户手动指派；
+   - 舞台坐标空间固定为 `3840×2160`，移动未指派屏幕不再连带偏移已指派屏幕预览与输出；
+   - 舞台屏幕拖拽/缩放新增屏幕间边缘与中心智能吸附。
+6. **图层三图标严格语义**：锁图标默认解锁 `🔓`（锁定时 `🔒` 禁止移动、缩放与拖拽排序）；眼睛图标关闭仅隐藏内容、保留图层框与行；声音图标关闭仅静音、保留画面。
+7. **Cue 名称样式与时间码升级**：新增节目名预设文字颜色色板与字号（10–16px）；移除「取当前时码」按钮，保留自定义时码与触发开关，新增「时码丢失/暂停时：继续播放 / 跟随暂停」设定。
+8. **CueList Pro 与 Run Show 双向同步排序 + 紧凑排版**：压缩 CueList Pro 垂直行距、支持键盘上下键选中与回车 Go、支持 CueList Pro 与 Run Show 双向鼠标拖拽调整 Cue 顺序并实时同步。
+9. **顶栏倒计时缩略图与单文件计时联动**：左侧缩略框与倒计时自动跟踪当前 Cue 中选中的单元格（未选定时默认跟踪当前播放 Cue 最上层非空图层）。

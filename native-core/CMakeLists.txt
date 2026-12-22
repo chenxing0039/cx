@@ -131,7 +131,7 @@ target_link_libraries(svp-engine PRIVATE
   OpenGL::GL
 )
 if(WIN32)
-  target_link_libraries(svp-engine PRIVATE winmm ws2_32)
+  target_link_libraries(svp-engine PRIVATE winmm ws2_32 dwmapi ole32)
   target_compile_definitions(svp-engine PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
   if(MSVC)
     target_compile_options(svp-engine PRIVATE /utf-8 /W3)
