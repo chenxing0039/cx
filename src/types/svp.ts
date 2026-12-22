@@ -11,7 +11,7 @@ export type BlendMode =
   | 'difference';
 export type PlayMode = 'loop' | 'hold_last' | 'next_cue' | 'jump_cue' | 'jump_media' | 'stop_end';
 export type CueEndAction = 'hold' | 'black' | 'loop' | 'next' | 'jump';
-export type InspectorTarget = 'cell' | 'layer' | 'screen' | 'cue' | 'testmedia';
+export type InspectorTarget = 'cell' | 'layer' | 'screen' | 'cue' | 'testmedia' | 'labelCell';
 export type TestPatternType = 'grid' | 'bars' | 'grayscale' | 'solid' | 'screenid' | 'strobe' | 'radar' | 'breathe' | 'audio';
 
 export const LED_PITCH_PRESETS = [
@@ -69,6 +69,11 @@ export interface MediaItem {
   name: string;
   type: 'video' | 'image' | 'audio';
   codec: string;
+  format?: string;
+  sizeBytes?: number;
+  videoBitrateKbps?: number;
+  audioCodec?: string;
+  audioBitrateKbps?: number;
   duration: number;
   res: string;
   path: string;
@@ -108,7 +113,7 @@ export interface ScreenConfig {
 export interface LayerConfig {
   id: string;
   name: string;
-  kind: 'video' | 'audio';
+  kind: 'video' | 'audio' | 'label';
   color: string;
   x: number;
   y: number;
@@ -163,6 +168,9 @@ export interface CueConfig {
 
 export interface CellConfig {
   mediaId: string;
+  labelText?: string;
+  labelColor?: string;
+  labelSize?: number;
   inPoint: number;
   outPoint: number;
   playMode: PlayMode;
@@ -193,6 +201,8 @@ export interface ProbedFileResult {
   mediaUrl: string;
   type: 'video' | 'image' | 'audio';
   codec: string;
+  format?: string;
+  sizeBytes?: number;
   hasAlpha: boolean;
   needsDecode?: boolean;
   pipeline: string;
@@ -241,7 +251,20 @@ export interface SvpApiBridge {
   engineCmd: (cmd: Record<string, unknown>) => void;
   getEngineReady: () => Promise<Record<string, unknown> | null>;
   onEngineEvent: (cb: (ev: Record<string, unknown>) => void) => () => void;
-  extractThumb: (filePath: string) => Promise<{ ok: boolean; thumbUrl?: string }>;
+  extractThumb: (filePath: string) => Promise<{
+    ok: boolean;
+    thumbUrl?: string;
+    format?: string;
+    sizeBytes?: number;
+    duration?: number;
+    width?: number;
+    height?: number;
+    videoCodec?: string;
+    videoBitrateKbps?: number;
+    hasAudio?: boolean;
+    audioCodec?: string;
+    audioBitrateKbps?: number;
+  }>;
 }
 
 declare global {

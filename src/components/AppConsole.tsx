@@ -325,10 +325,25 @@ export const AppConsole: React.FC = () => {
   const [selectedScreenIdx, setSelectedScreenIdx] = useState(-1);
   const [selectedCueIdx, setSelectedCueIdx] = useState(0);
   const [selectedCell, setSelectedCell] = useState({ layerIdx: 0, cueIdx: 0 });
+  const [editingLabelKey, setEditingLabelKey] = useState<string | null>(null);
   const [activeCueIdx, setActiveCueIdx] = useState(0);
   const [playState, setPlayState] = useState<'playing' | 'paused' | 'stopped'>('stopped');
   const [playbackSync, setPlaybackSync] = useState(true);
   const [cuelistSearch, setCuelistSearch] = useState('');
+
+  const LABEL_PRESET_COLORS = ['#f8fafc', '#facc15', '#fb923c', '#f87171', '#4ade80', '#38bdf8', '#c084fc', '#f472b6'];
+  const LABEL_FONT_SIZES = [11, 12, 14, 16, 18];
+  const fmtFileSize = (bytes?: number) => {
+    if (!bytes || bytes <= 0) return '--';
+    if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(bytes >= 100 * 1024 * 1024 ? 0 : 1)} MB`;
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  };
+  const fmtBitrate = (kbps?: number) => {
+    if (!kbps || kbps <= 0) return '--';
+    if (kbps >= 1000) return `${(kbps / 1000).toFixed(kbps >= 10000 ? 0 : 1)} Mbps`;
+    return `${Math.round(kbps)}k`;
+  };
   const transitionRef = useRef<{ fromCueIdx: number; toCueIdx: number; fromCueId: string; toCueId: string; startTs: number; startEpochMs: number; durationMs: number } | null>(null);
 
   // Silent Preview Monitor (PVW) — ONLY active when user clicks Eye icon!
@@ -550,7 +565,7 @@ export const AppConsole: React.FC = () => {
           feather: { top: 0, bottom: 0, left: 0, right: 0 }
         };
       }),
-      layers: st.layers.map((l) => ({
+      layers: st.layers.filter((l) => l.kind !== 'label').map((l) => ({
         id: l.id, name: l.name, kind: l.kind, visible: l.visible, muted: l.muted,
         volume: l.volume, opacity: l.opacity, x: l.x, y: l.y, w: l.w, h: l.h,
         rotation: l.rotation, scaleMode: l.scaleMode, blendMode: l.blendMode,
@@ -606,7 +621,7 @@ export const AppConsole: React.FC = () => {
       let firstMid = '';
       if (cue) {
         for (const l of layers) {
-          if (l.kind === 'audio') continue;
+          if (l.kind !== 'video') continue;
           const cl = cells[`${l.id}_${cue.id}`];
           if (cl?.mediaId) { firstMid = cl.mediaId; break; }
         }
@@ -873,15 +888,31 @@ export const AppConsole: React.FC = () => {
   const enrichMediaMetadata = (items: MediaItem[]) => {
     items.forEach((item) => {
       if (!item.mediaUrl) return;
-      // When Pure Native C++ Engine (libmpv) is running: ZERO transcoding for HAP/DXV3! Just fast 40ms thumbnail extraction!
-      if (nativePortRef.current > 0 && item.type === 'video' && item.path) {
-        setUserMedia((prev) => prev.map((m) => (m.id === item.id ? { ...m, needsDecode: false, decoding: false } : m)));
-        window.svpApi?.extractThumb?.(item.path).then((res) => {
-          if (res?.ok && res.thumbUrl) {
-            setUserMedia((prev) => prev.map((m) => (m.id === item.id ? { ...m, thumbUrl: res.thumbUrl } : m)));
-          }
+      // Fast real metadata + thumbnail probe via bundled ffmpeg (video, audio, image)
+      if (item.path && window.svpApi?.extractThumb) {
+        if (nativePortRef.current > 0 && item.type === 'video') {
+          setUserMedia((prev) => prev.map((m) => (m.id === item.id ? { ...m, needsDecode: false, decoding: false } : m)));
+        }
+        window.svpApi.extractThumb(item.path).then((res) => {
+          if (!res?.ok) return;
+          setUserMedia((prev) => prev.map((m) => {
+            if (m.id !== item.id) return m;
+            return {
+              ...m,
+              thumbUrl: res.thumbUrl || m.thumbUrl,
+              format: res.format || m.format,
+              sizeBytes: res.sizeBytes ?? m.sizeBytes,
+              duration: res.duration && res.duration > 0 ? Math.round(res.duration) : m.duration,
+              res: res.width && res.height ? `${res.width}×${res.height}` : m.res,
+              codec: res.videoCodec || (m.type === 'audio' && res.audioCodec ? res.audioCodec : m.codec),
+              videoBitrateKbps: res.videoBitrateKbps ?? m.videoBitrateKbps,
+              hasAudio: res.hasAudio !== undefined ? res.hasAudio : m.hasAudio,
+              audioCodec: res.audioCodec || m.audioCodec,
+              audioBitrateKbps: res.audioBitrateKbps ?? m.audioBitrateKbps
+            };
+          }));
         }).catch(() => {});
-        return;
+        if (nativePortRef.current > 0) return;
       }
       if (item.type === 'video' && item.needsDecode && item.path) {
         setUserMedia((prev) => prev.map((m) => (m.id === item.id ? { ...m, decoding: true } : m)));
@@ -935,6 +966,8 @@ export const AppConsole: React.FC = () => {
       name: p.name,
       type: p.type,
       codec: p.codec,
+      format: p.format || (p.name.split('.').pop() || '').toUpperCase(),
+      sizeBytes: p.sizeBytes,
       duration: p.duration,
       res: `${p.width}×${p.height}`,
       path: p.path,
@@ -1250,7 +1283,7 @@ export const AppConsole: React.FC = () => {
       // Top-to-bottom Z-order: draw highest index first so Layer 1 (index 0) ALWAYS renders ON TOP!
       for (let lIdx = st.layers.length - 1; lIdx >= 0; lIdx--) {
         const l = st.layers[lIdx];
-        if (l.kind === 'audio' || !l.visible) continue;
+        if (l.kind !== 'video' || !l.visible) continue;
         const x = panX + l.x * scale, y = panY + l.y * scale, w = l.w * scale, h = l.h * scale;
         const cell = st.cells[`${l.id}_${cue.id}`];
         const media = cell ? st.allMedia.find((m) => m.id === cell.mediaId) || null : null;
@@ -1314,6 +1347,7 @@ export const AppConsole: React.FC = () => {
         let maxRealTime = -1;
         let maxRealDur = 0;
         st.layers.forEach((l) => {
+          if (l.kind === 'label') return;
           if (!l.visible && l.kind !== 'audio') return;
           const cell = st.cells[`${l.id}_${activeCue.id}`];
           const media = cell ? st.allMedia.find((m) => m.id === cell.mediaId) || null : null;
@@ -1400,7 +1434,7 @@ export const AppConsole: React.FC = () => {
             // Draw crisp interactive Layer wireframes & resize handles on top (even if content hidden via Eye icon!)
             for (let li = st.layers.length - 1; li >= 0; li--) {
               const l = st.layers[li];
-              if (l.kind === 'audio') continue;
+              if (l.kind !== 'video') continue;
               const x = panX + l.x * scale, y = panY + l.y * scale, w = l.w * scale, h = l.h * scale;
               const isSel = st.stageMode === 'layer' && st.selectedLayerIdx === li;
               ctx.save();
@@ -1706,7 +1740,7 @@ export const AppConsole: React.FC = () => {
     } else if (stageMode === 'layer') {
       // Top-to-bottom Z-order hit-testing!
       for (let i = 0; i < layers.length; i++) {
-        const l = layers[i]; if (l.kind === 'audio' || l.locked || !l.visible) continue;
+        const l = layers[i]; if (l.kind !== 'video' || l.locked || !l.visible) continue;
         const x = panX + l.x * scale, y = panY + l.y * scale, w = l.w * scale, h = l.h * scale;
         if (Math.abs(mx - (x + w)) < 11 && Math.abs(my - (y + h)) < 11) {
           drag = { kind: 'layer', idx: i, handle: 'br', sx: mx, sy: my, ox: l.x, oy: l.y, ow: l.w, oh: l.h };
@@ -1759,7 +1793,7 @@ export const AppConsole: React.FC = () => {
           }
         });
         st.layers.forEach((ol, oi) => {
-          if (oi === drag.idx || ol.kind === 'audio') return;
+          if (oi === drag.idx || ol.kind !== 'video') return;
           tX.push({ pos: ol.x, kind: 'edge' }, { pos: ol.x + ol.w, kind: 'edge' }, { pos: ol.x + ol.w / 2, kind: 'center' });
           tY.push({ pos: ol.y, kind: 'edge' }, { pos: ol.y + ol.h, kind: 'edge' }, { pos: ol.y + ol.h / 2, kind: 'center' });
         });
@@ -2198,7 +2232,7 @@ export const AppConsole: React.FC = () => {
               if (!focusMedia) {
                 for (let i = 0; i < layers.length; i++) {
                   const l = layers[i];
-                  if (l.kind === 'audio') continue;
+                  if (l.kind !== 'video') continue;
                   const c = getCell(i, activeCueIdx);
                   const m = c ? findMedia(c.mediaId) : null;
                   if (m) { focusLayer = l; focusMedia = m; break; }
@@ -2321,12 +2355,13 @@ export const AppConsole: React.FC = () => {
           }}
           onDragLeave={() => setMediaDragOver(false)}
           onDrop={(e) => handleDropFilesToMedia(e)}
-          style={{ width: layout.leftW, background: 'var(--bg-panel)', borderColor: mediaDragOver ? 'var(--accent)' : 'var(--border-subtle)' }}
-          className="shrink-0 rounded border flex flex-col min-h-0 overflow-hidden transition-colors">
-          <div className="h-8 px-2.5 border-b flex items-center" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
-            <span className="text-[11px] font-semibold px-2 h-full flex items-center panel-tab-active shrink-0">媒体库</span>
+          style={{ width: layout.leftW, borderColor: mediaDragOver ? 'var(--accent)' : undefined }}
+          className="shrink-0 rounded border flex flex-col min-h-0 overflow-hidden transition-colors ma3-panel-media">
+          <div className="h-8 px-2.5 border-b flex items-center relative" style={{ background: 'var(--media-header)', borderColor: 'var(--media-border)' }}>
+            <div className="absolute top-0 left-0 right-0 h-[2px]" style={{ background: 'linear-gradient(90deg, #38bdf8, transparent 65%)' }} />
+            <span className="text-[11.5px] font-bold px-2 h-full flex items-center shrink-0" style={{ color: 'var(--text-primary)' }}>媒体库</span>
           </div>
-          <div className="p-2 border-b space-y-1.5" style={{ borderColor: 'var(--border-subtle)' }}>
+          <div className="p-2 border-b space-y-1.5" style={{ borderColor: 'var(--media-border)' }}>
             <input type="text" placeholder="搜索素材…" value={mediaSearch} onChange={(e) => setMediaSearch(e.target.value)} className="w-full pro-input" />
             <div className="grid grid-cols-4 gap-1">
               {(['all', 'video', 'image', 'audio'] as const).map((f) => (
@@ -2338,115 +2373,101 @@ export const AppConsole: React.FC = () => {
             </div>
           </div>
           <div className="flex-1 overflow-y-auto p-2 space-y-2" onContextMenu={(e) => { e.preventDefault(); setCtxMenu({ kind: 'mediaBlank', x: e.clientX, y: e.clientY }); }}>
-            {/* Root-level imported media (not inside any folder) */}
             {(() => {
+              const renderImportedCard = (m: MediaItem) => {
+                const isPvw = preview.mode === 'media' && preview.mediaId === m.id;
+                const fmt = m.format || (m.name.split('.').pop() || '').toUpperCase();
+                const isDxv = /^DXV/i.test(m.codec || '');
+                const isHap = /^HAP/i.test(m.codec || '');
+                const audioInfo = m.type === 'image'
+                  ? '图片'
+                  : m.hasAudio === false
+                    ? '无音频'
+                    : m.audioCodec
+                      ? `${m.audioCodec}${m.audioBitrateKbps ? ` ${fmtBitrate(m.audioBitrateKbps)}` : ''}`
+                      : (m.type === 'audio' ? `${m.codec}${m.audioBitrateKbps ? ` ${fmtBitrate(m.audioBitrateKbps)}` : ''}` : '含音频');
+                return (
+                  <div key={m.id} id={`media_card_${m.id}`} draggable
+                    onDragStart={(e) => e.dataTransfer.setData('text/svp-media-id', m.id)}
+                    onClick={(e) => {
+                      if (e.ctrlKey || e.metaKey) setSelectedMediaIds((prev) => { const n = new Set(prev); if (n.has(m.id)) n.delete(m.id); else n.add(m.id); return n; });
+                      else setSelectedMediaIds(new Set([m.id]));
+                      setSelectedMediaId(m.id);
+                    }}
+                    onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setSelectedMediaId(m.id); setSelectedMediaIds(new Set([m.id])); setCtxMenu({ kind: 'media', id: m.id, x: e.clientX, y: e.clientY }); }}
+                    className={`media-card ${selectedMediaIds.has(m.id) ? 'selected' : ''} ${flashMediaId === m.id ? 'flash-locate' : ''}`}>
+                    {/* Clean unobstructed thumbnail (Option A) */}
+                    <div className="w-[60px] h-[42px] rounded shrink-0 flex items-center justify-center border relative overflow-hidden" style={{ background: m.type === 'audio' ? 'linear-gradient(135deg,#b45309,#1c1408)' : `linear-gradient(135deg,${m.colorA || '#0284c7'},${m.colorB || '#0f172a'})`, borderColor: 'rgba(255,255,255,0.12)' }}>
+                      {m.thumbUrl && <img src={m.thumbUrl} alt="" className="w-full h-full object-cover" />}
+                      {m.decoding && (
+                        <span className="absolute inset-0 bg-black/70 flex items-center justify-center mono text-[8px] font-bold text-amber-300">解码中</span>
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1 flex flex-col justify-between gap-0.5">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[11.5px] font-semibold truncate" style={{ color: 'var(--text-primary)' }} title={m.name}>{m.name}</span>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPreview((p) => (p.mode === 'media' && p.mediaId === m.id ? { ...p, mode: 'idle', mediaId: '' } : { ...p, mode: 'media', mediaId: m.id, layerIdx: -1, cueIdx: -1 }));
+                          }}
+                          className="text-[11px] px-1 rounded hover:bg-white/10 shrink-0"
+                          style={{ color: isPvw ? 'var(--accent)' : 'var(--text-muted)' }}
+                          title="预监此素材">👁</button>
+                      </div>
+                      <div className="mono text-[9.5px] flex items-center gap-1.5 flex-wrap leading-tight" style={{ color: 'var(--text-secondary)' }}>
+                        {m.type !== 'audio' && <span>{m.res}</span>}
+                        {m.codec && (
+                          <span className="px-1 rounded text-[8.5px] font-bold" style={{
+                            background: isDxv ? 'rgba(251,146,60,0.2)' : isHap ? 'rgba(56,189,248,0.2)' : 'rgba(148,163,184,0.18)',
+                            color: isDxv ? '#fb923c' : isHap ? '#38bdf8' : '#cbd5e1'
+                          }}>{m.codec}</span>
+                        )}
+                        {fmt && <span style={{ color: 'var(--text-muted)' }}>{fmt}</span>}
+                        <span className="ml-auto font-semibold" style={{ color: 'var(--text-primary)' }}>{m.duration > 0 ? fmtMS(m.duration) : '静帧'}</span>
+                      </div>
+                      <div className="mono text-[9px] truncate leading-tight" style={{ color: 'var(--text-muted)' }}>
+                        {fmtFileSize(m.sizeBytes)}
+                        {m.type === 'video' && m.videoBitrateKbps ? ` · ${fmtBitrate(m.videoBitrateKbps)}` : ''}
+                        {` · ${audioInfo}`}
+                      </div>
+                    </div>
+                  </div>
+                );
+              };
+
               const rootItems = userMedia.filter((m) => !m.folderId && (mediaFilter === 'all' || m.type === mediaFilter) && (!mediaSearch || m.name.toLowerCase().includes(mediaSearch.toLowerCase())));
-              if (!rootItems.length) return null;
               return (
-                <div className="space-y-1.5">
-                  {rootItems.map((m) => {
-                    const isPvw = preview.mode === 'media' && preview.mediaId === m.id;
+                <>
+                  {rootItems.length > 0 && (
+                    <div className="space-y-1.5">
+                      {rootItems.map(renderImportedCard)}
+                    </div>
+                  )}
+                  {mediaFolders.map((fl) => {
+                    const items = userMedia.filter((m) => m.folderId === fl.id && (mediaFilter === 'all' || m.type === mediaFilter) && (!mediaSearch || m.name.toLowerCase().includes(mediaSearch.toLowerCase())));
                     return (
-                      <div key={m.id} id={`media_card_${m.id}`} draggable
-                        onDragStart={(e) => e.dataTransfer.setData('text/svp-media-id', m.id)}
-                        onClick={(e) => {
-                          if (e.ctrlKey || e.metaKey) setSelectedMediaIds((prev) => { const n = new Set(prev); if (n.has(m.id)) n.delete(m.id); else n.add(m.id); return n; });
-                          else setSelectedMediaIds(new Set([m.id]));
-                          setSelectedMediaId(m.id);
-                        }}
-                        onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setSelectedMediaId(m.id); setSelectedMediaIds(new Set([m.id])); setCtxMenu({ kind: 'media', id: m.id, x: e.clientX, y: e.clientY }); }}
-                        className={`media-card ${selectedMediaIds.has(m.id) ? 'selected' : ''} ${flashMediaId === m.id ? 'flash-locate' : ''}`}>
-                        <div className="w-12 h-8 rounded shrink-0 flex items-center justify-center border relative overflow-hidden" style={{ background: m.type === 'audio' ? 'linear-gradient(135deg,#b45309,#1c1408)' : `linear-gradient(135deg,${m.colorA || '#0284c7'},${m.colorB || '#0f172a'})`, borderColor: 'rgba(255,255,255,0.14)' }}>
-                          {m.thumbUrl && <img src={m.thumbUrl} alt="" className="w-full h-full object-cover" />}
-                          {m.decoding ? (
-                            <span className="absolute inset-0 bg-black/70 flex items-center justify-center mono text-[8px] font-bold text-amber-300">解码中</span>
-                          ) : m.codec ? (
-                            <span className="absolute bottom-0.5 right-0.5 mono text-[7px] font-bold px-1 rounded bg-black/70 text-white/95 leading-tight">{m.codec}</span>
-                          ) : null}
+                      <div key={fl.id} className="space-y-1.5"
+                        onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); e.stopPropagation(); } }}
+                        onDrop={(e) => handleDropFilesToMedia(e, fl.id)}>
+                        <div
+                          onClick={() => setMediaFolders((p) => p.map((x) => (x.id === fl.id ? { ...x, open: !x.open } : x)))}
+                          onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setCtxMenu({ kind: 'folder', id: fl.id, x: e.clientX, y: e.clientY }); }}
+                          className="px-2 py-1 rounded flex items-center justify-between cursor-pointer hover:bg-white/5 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                          <span className="truncate">{fl.open ? '▾' : '▸'} {fl.name}</span>
+                          <span className="mono text-[10px] shrink-0" style={{ color: 'var(--text-muted)' }}>{items.length}</span>
                         </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="text-[11px] font-medium truncate">{m.name}</span>
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setPreview((p) => (p.mode === 'media' && p.mediaId === m.id ? { ...p, mode: 'idle', mediaId: '' } : { ...p, mode: 'media', mediaId: m.id, layerIdx: -1, cueIdx: -1 }));
-                              }}
-                              className="text-[11px] px-1 rounded hover:bg-white/10 shrink-0"
-                              style={{ color: isPvw ? 'var(--accent)' : 'var(--text-muted)' }}
-                              title="预监此素材">👁</button>
+                        {fl.open && (
+                          <div className="space-y-1.5 pl-1">
+                            {items.map(renderImportedCard)}
                           </div>
-                          <div className="mono text-[9px] flex justify-between mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                            <span>{m.res}</span><span>{m.duration > 0 ? fmtMS(m.duration) : '静帧'}</span>
-                          </div>
-                        </div>
+                        )}
                       </div>
                     );
                   })}
-                </div>
+                </>
               );
             })()}
-
-            {/* User-created / imported folders (empty on new project) */}
-            {mediaFolders.map((fl) => {
-              const items = userMedia.filter((m) => m.folderId === fl.id && (mediaFilter === 'all' || m.type === mediaFilter) && (!mediaSearch || m.name.toLowerCase().includes(mediaSearch.toLowerCase())));
-              return (
-                <div key={fl.id} className="space-y-1.5"
-                  onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); e.stopPropagation(); } }}
-                  onDrop={(e) => handleDropFilesToMedia(e, fl.id)}>
-                  <div
-                    onClick={() => setMediaFolders((p) => p.map((x) => (x.id === fl.id ? { ...x, open: !x.open } : x)))}
-                    onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setCtxMenu({ kind: 'folder', id: fl.id, x: e.clientX, y: e.clientY }); }}
-                    className="px-2 py-1 rounded flex items-center justify-between cursor-pointer hover:bg-white/5 text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                    <span className="truncate">{fl.open ? '▾' : '▸'} {fl.name}</span>
-                    <span className="mono text-[10px] shrink-0" style={{ color: 'var(--text-muted)' }}>{items.length}</span>
-                  </div>
-                  {fl.open && (
-                    <div className="space-y-1.5 pl-1">
-                      {items.map((m) => {
-                        const isPvw = preview.mode === 'media' && preview.mediaId === m.id;
-                        return (
-                          <div key={m.id} id={`media_card_${m.id}`} draggable
-                            onDragStart={(e) => e.dataTransfer.setData('text/svp-media-id', m.id)}
-                            onClick={(e) => {
-                              if (e.ctrlKey || e.metaKey) setSelectedMediaIds((prev) => { const n = new Set(prev); if (n.has(m.id)) n.delete(m.id); else n.add(m.id); return n; });
-                              else setSelectedMediaIds(new Set([m.id]));
-                              setSelectedMediaId(m.id);
-                            }}
-                            onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setSelectedMediaId(m.id); setSelectedMediaIds(new Set([m.id])); setCtxMenu({ kind: 'media', id: m.id, x: e.clientX, y: e.clientY }); }}
-                            className={`media-card ${selectedMediaIds.has(m.id) ? 'selected' : ''} ${flashMediaId === m.id ? 'flash-locate' : ''}`}>
-                            <div className="w-12 h-8 rounded shrink-0 flex items-center justify-center border relative overflow-hidden" style={{ background: m.type === 'audio' ? 'linear-gradient(135deg,#b45309,#1c1408)' : `linear-gradient(135deg,${m.colorA || '#0284c7'},${m.colorB || '#0f172a'})`, borderColor: 'rgba(255,255,255,0.14)' }}>
-                              {m.thumbUrl && <img src={m.thumbUrl} alt="" className="w-full h-full object-cover" />}
-                              {m.decoding ? (
-                                <span className="absolute inset-0 bg-black/70 flex items-center justify-center mono text-[8px] font-bold text-amber-300">解码中</span>
-                              ) : m.codec ? (
-                                <span className="absolute bottom-0.5 right-0.5 mono text-[7px] font-bold px-1 rounded bg-black/70 text-white/95 leading-tight">{m.codec}</span>
-                              ) : null}
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center justify-between gap-1">
-                                <span className="text-[11px] font-medium truncate">{m.name}</span>
-                                <button
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setPreview((p) => (p.mode === 'media' && p.mediaId === m.id ? { ...p, mode: 'idle', mediaId: '' } : { ...p, mode: 'media', mediaId: m.id, layerIdx: -1, cueIdx: -1 }));
-                                  }}
-                                  className="text-[11px] px-1 rounded hover:bg-white/10 shrink-0"
-                                  style={{ color: isPvw ? 'var(--accent)' : 'var(--text-muted)' }}
-                                  title="预监此素材">👁</button>
-                              </div>
-                              <div className="mono text-[9px] flex justify-between mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                                <span>{m.res}</span><span>{m.duration > 0 ? fmtMS(m.duration) : '静帧'}</span>
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
 
             {/* Built-in Test Media (ZERO '测试图' badge!) */}
             <div className={`space-y-1.5 ${(mediaFolders.length > 0 || userMedia.length > 0) ? 'pt-1 border-t' : ''}`} style={{ borderColor: 'var(--border-subtle)' }}>
@@ -2506,8 +2527,8 @@ export const AppConsole: React.FC = () => {
 
         {/* CENTER: STAGE PREVIEW (PURE 2D) + RUN SHOW */}
         <main id="centerColumn" className="flex-1 flex flex-col min-w-[360px] min-h-0">
-          <section style={{ height: `${layout.stagePct}%`, background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }} className="min-h-[180px] rounded border flex flex-col overflow-hidden shrink-0">
-            <div className="h-10 px-3 border-b flex items-center justify-between gap-3" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
+          <section style={{ height: `${layout.stagePct}%` }} className="min-h-[180px] rounded border flex flex-col overflow-hidden shrink-0 ma3-panel-stage">
+            <div className="h-10 px-3 border-b flex items-center justify-between gap-3" style={{ background: 'var(--stage-header)', borderColor: 'var(--stage-border)' }}>
               <div className="flex items-center gap-3">
                 <span className="text-[13px] font-bold px-2.5 h-full flex items-center panel-tab-active">舞台预览</span>
                 <div className="flex items-center gap-2 border rounded p-1" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}>
@@ -2566,8 +2587,9 @@ export const AppConsole: React.FC = () => {
           <div onMouseDown={(e) => startSplitter('center', e)} className="splitter-h" />
 
           {/* RUN SHOW MATRIX */}
-          <section style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }} className="flex-1 min-h-[180px] rounded border flex flex-col overflow-hidden">
-            <div className="h-8 px-2.5 border-b flex items-center gap-1 overflow-x-auto" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
+          <section className="flex-1 min-h-[180px] rounded border flex flex-col overflow-hidden ma3-panel-runshow">
+            <div className="h-8 px-2.5 border-b flex items-center gap-1 overflow-x-auto relative" style={{ background: 'var(--runshow-header)', borderColor: 'var(--runshow-border)' }}>
+              <div className="absolute top-0 left-0 right-0 h-[2px] pointer-events-none" style={{ background: 'linear-gradient(90deg, #eab308, transparent 55%)' }} />
               {pages.map((p, i) => (
                 <div key={p.id} className="flex items-center rounded overflow-hidden shrink-0"
                   style={i === safePageIdx ? { background: 'var(--accent-solid)', color: '#fff' } : { color: 'var(--text-secondary)' }}>
@@ -2613,17 +2635,17 @@ export const AppConsole: React.FC = () => {
               }} className="px-2 py-0.5 text-[11px] hover:text-white shrink-0" style={{ color: 'var(--text-muted)' }}>+ 页面</button>
             </div>
 
-            <div className="flex-1 overflow-auto p-2">
+            <div className="flex-1 overflow-auto p-2" style={{ background: 'var(--runshow-bg)' }}>
               <div className="w-max">
                 <table className="border-separate border-spacing-1.5">
                   <thead>
                     <tr>
-                      <th className="w-[152px] min-w-[152px] max-w-[152px] border rounded p-2 text-left align-top" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
-                        <div className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>Layer / Cue</div>
+                      <th className="w-[174px] min-w-[174px] max-w-[174px] border rounded p-2 text-left align-top ma3-sticky-col" style={{ background: 'var(--runshow-sticky)', borderColor: 'var(--runshow-cell-border)' }}>
+                        <div className="text-[12px] font-bold" style={{ color: 'var(--text-secondary)' }}>Layer / Cue</div>
                         <div className="flex items-center gap-1.5 mt-2">
-                          <button onClick={() => triggerCue(activeCueIdx)} className="cue-act-btn w-7 text-sky-400">{playState === 'playing' ? '⏸' : '▶'}</button>
-                          <button onClick={() => stopCue(activeCueIdx)} className="cue-act-btn w-7 text-rose-400">■</button>
-                          <button onClick={() => resetCue(activeCueIdx)} className="cue-act-btn w-7 text-amber-400">↺</button>
+                          <button onClick={() => triggerCue(activeCueIdx)} className="cue-act-btn flex-1 text-sky-400">{playState === 'playing' ? '⏸' : '▶'}</button>
+                          <button onClick={() => stopCue(activeCueIdx)} className="cue-act-btn flex-1 text-rose-400">■</button>
+                          <button onClick={() => resetCue(activeCueIdx)} className="cue-act-btn flex-1 text-amber-400">↺</button>
                         </div>
                       </th>
                       {cues.map((cue, cIdx) => {
@@ -2644,12 +2666,13 @@ export const AppConsole: React.FC = () => {
                             onClick={() => { setInspectorTarget('cue'); setSelectedCueIdx(cIdx); }}
                             onDoubleClick={() => triggerCue(cIdx)}
                             onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setSelectedCueIdx(cIdx); setInspectorTarget('cue'); setCtxMenu({ kind: 'cue', cIdx, x: e.clientX, y: e.clientY }); }}
-                            className="w-[152px] min-w-[152px] max-w-[152px] rounded p-2 text-left align-top cursor-pointer border"
-                            style={{ background: isAct ? '#262930' : 'var(--bg-surface)', borderColor: isSel ? 'var(--accent)' : isAct ? '#b0b6c2' : 'var(--border-subtle)' }}>
+                            className="w-[154px] min-w-[154px] max-w-[154px] rounded p-2 text-left align-top cursor-pointer border ma3-keycap"
+                            style={{ background: isAct ? '#202630' : 'var(--runshow-cue)', borderColor: isSel ? 'var(--accent)' : isLive ? 'var(--ok)' : isAct ? '#9aa3b5' : 'var(--runshow-cell-border)' }}>
                             <div className="h-[3px] w-full rounded-full mb-1.5" style={{ background: cue.color }} />
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="text-[11px] font-bold truncate">{cue.title}</span>
+                            <div className="flex items-center justify-between gap-1 h-[20px]">
+                              <span className="text-[12.5px] font-bold truncate" style={{ color: 'var(--text-primary)' }}>{cue.title}</span>
                               <div className="flex items-center gap-1 shrink-0">
+                                {cue.ltcEnabled && <span className="mono text-[8px] px-1 rounded shrink-0" style={{ background: 'rgba(34,197,94,0.18)', color: 'var(--ok)' }}>TC</span>}
                                 <button
                                   onClick={(e) => {
                                     e.stopPropagation();
@@ -2658,17 +2681,11 @@ export const AppConsole: React.FC = () => {
                                   className="px-1 rounded hover:bg-white/10 text-[11px]"
                                   style={{ color: isPvwCue ? 'var(--accent)' : 'var(--text-muted)' }}
                                   title="预监整组 Cue">👁</button>
-                                {cue.hotkey && <span className="mono text-[9px] px-1 rounded border" style={{ borderColor: 'var(--border-strong)', color: 'var(--text-secondary)' }}>{cue.hotkey}</span>}
+                                {cue.hotkey && <span className="mono text-[9.5px] px-1 rounded border" style={{ borderColor: 'var(--border-strong)', color: 'var(--text-secondary)' }}>{cue.hotkey}</span>}
                               </div>
                             </div>
-                            {(cue.name || cue.ltcEnabled) && (
-                              <div className="flex items-center justify-between gap-1 mt-0.5 min-h-[14px]">
-                                <span className="truncate font-medium" style={{ color: cue.nameColor || 'var(--text-secondary)', fontSize: `${cue.nameSize || 11}px` }}>{cue.name}</span>
-                                {cue.ltcEnabled && <span className="mono text-[8px] px-1 rounded shrink-0" style={{ background: 'rgba(34,197,94,0.16)', color: 'var(--ok)' }}>TC</span>}
-                              </div>
-                            )}
                             <div className="grid grid-cols-3 gap-1 mt-2" onClick={(e) => e.stopPropagation()}>
-                              <button onClick={() => triggerCue(cIdx)} className="cue-act-btn text-[11px] font-bold" style={{ color: isLive ? '#22c55e' : '#3898ec' }}>{isLive ? '⏸' : '▶'}</button>
+                              <button onClick={() => triggerCue(cIdx)} className="cue-act-btn text-[11px] font-bold" style={isLive ? { background: '#16a34a', borderColor: '#4ade80', color: '#fff' } : { color: '#3898ec' }}>{isLive ? '⏸' : '▶'}</button>
                               <button onClick={() => stopCue(cIdx)} className="cue-act-btn text-[10px] font-bold text-rose-400">■</button>
                               <button onClick={() => resetCue(cIdx)} className="cue-act-btn text-[11px] font-bold text-amber-400">↺</button>
                             </div>
@@ -2681,7 +2698,8 @@ export const AppConsole: React.FC = () => {
                     {[...videoLayerIndices, ...audioLayerIndices].map((lIdx, rowPos) => {
                       const l = layers[lIdx];
                       const isAudio = l.kind === 'audio';
-                      const isSelL = inspectorTarget === 'layer' && selectedLayerIdx === lIdx;
+                      const isLabel = l.kind === 'label';
+                      const isSelL = (inspectorTarget === 'layer' || inspectorTarget === 'labelCell') && selectedLayerIdx === lIdx;
                       return (
                         <React.Fragment key={l.id}>
                           {rowPos === videoLayerIndices.length && audioLayerIndices.length > 0 && (
@@ -2700,7 +2718,8 @@ export const AppConsole: React.FC = () => {
                                 const raw = e.dataTransfer.getData('text/svp-layer-reorder');
                                 if (raw !== '') {
                                   const src = Number(raw);
-                                  if (src !== lIdx && layers[src] && !layers[src].locked && !l.locked && layers[src].kind === l.kind) {
+                                  const sameGroup = (layers[src]?.kind === 'audio') === (l.kind === 'audio');
+                                  if (src !== lIdx && layers[src] && !layers[src].locked && !l.locked && sameGroup) {
                                     setLayers((prev) => {
                                       const cp = [...prev];
                                       const [mv] = cp.splice(src, 1);
@@ -2711,22 +2730,103 @@ export const AppConsole: React.FC = () => {
                                   }
                                 }
                               }}
-                              onClick={() => { setInspectorTarget('layer'); setSelectedLayerIdx(lIdx); }}
-                              className="w-[152px] min-w-[152px] max-w-[152px] border rounded p-2 cursor-pointer"
-                              style={{ background: isSelL ? 'var(--accent-soft)' : 'var(--bg-surface)', borderColor: isSelL ? 'var(--accent)' : 'var(--border-subtle)' }}>
-                              <div className="flex items-center gap-1.5">
-                                <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: l.color }} />
-                                <span className="text-[11px] font-semibold truncate">{l.name}</span>
+                              onClick={() => {
+                                setSelectedLayerIdx(lIdx);
+                                if (isLabel) {
+                                  setSelectedCell({ layerIdx: lIdx, cueIdx: selectedCell.cueIdx >= 0 ? selectedCell.cueIdx : 0 });
+                                  setInspectorTarget('labelCell');
+                                } else {
+                                  setInspectorTarget('layer');
+                                }
+                              }}
+                              className={`w-[174px] min-w-[174px] max-w-[174px] border rounded px-2.5 py-2 cursor-pointer ma3-sticky-col ${isLabel ? 'h-[48px]' : 'h-[64px]'}`}
+                              style={{
+                                background: isSelL
+                                  ? 'linear-gradient(90deg, rgba(56,152,236,0.22), var(--runshow-sticky) 85%)'
+                                  : isLabel
+                                    ? 'linear-gradient(90deg, rgba(234,179,8,0.16), var(--runshow-sticky) 78%)'
+                                    : 'var(--runshow-sticky)',
+                                borderColor: isSelL ? 'var(--accent)' : isLabel ? 'rgba(234,179,8,0.48)' : 'var(--runshow-cell-border)'
+                              }}>
+                              <div className="flex items-center justify-between gap-1.5">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: isLabel ? '#facc15' : l.color }} />
+                                  <span className="text-[13.5px] font-bold truncate" style={{ color: 'var(--text-primary)' }}>{l.name}</span>
+                                </div>
+                                {isLabel && <span className="text-[9.5px] font-bold px-1.5 py-0.5 rounded shrink-0" style={{ background: 'rgba(234,179,8,0.18)', color: '#facc15' }}>标签</span>}
                               </div>
-                              <div className="flex items-center gap-2.5 mt-1.5" onClick={(e) => e.stopPropagation()}>
-                                <button title={l.locked ? '已锁定（不可编辑/拖动）' : '已解锁（可编辑/拖动）'} onClick={() => setLayers((p) => p.map((x, i) => (i === lIdx ? { ...x, locked: !x.locked } : x)))} style={{ color: l.locked ? 'var(--warn)' : 'var(--text-muted)' }}>{l.locked ? '🔒' : '🔓'}</button>
-                                {!isAudio && <button title={l.visible ? '内容显示中（点击仅隐藏内容）' : '内容已隐藏'} onClick={() => setLayers((p) => p.map((x, i) => (i === lIdx ? { ...x, visible: !x.visible } : x)))} style={{ color: l.visible ? 'var(--accent)' : 'var(--text-muted)', opacity: l.visible ? 1 : 0.45 }}>👁</button>}
-                                <button title={l.muted ? '已静音（画面保留）' : '声音开启'} onClick={() => setLayers((p) => p.map((x, i) => (i === lIdx ? { ...x, muted: !x.muted } : x)))} style={{ color: l.muted ? 'var(--danger)' : 'var(--text-secondary)' }}>{l.muted ? '🔇' : '🔊'}</button>
-                                <span className="ml-auto mono text-[9px]" style={{ color: 'var(--text-muted)' }}>{isAudio ? `${l.volume}%` : `${l.opacity}%`}</span>
-                              </div>
+                              {!isLabel && (
+                                <div className="flex items-center gap-3 mt-1.5 text-[13px]" onClick={(e) => e.stopPropagation()}>
+                                  <button title={l.locked ? '已锁定（不可编辑/拖动）' : '已解锁（可编辑/拖动）'} onClick={() => setLayers((p) => p.map((x, i) => (i === lIdx ? { ...x, locked: !x.locked } : x)))} style={{ color: l.locked ? 'var(--warn)' : 'var(--text-muted)' }}>{l.locked ? '🔒' : '🔓'}</button>
+                                  {!isAudio && <button title={l.visible ? '内容显示中（点击仅隐藏内容）' : '内容已隐藏'} onClick={() => setLayers((p) => p.map((x, i) => (i === lIdx ? { ...x, visible: !x.visible } : x)))} style={{ color: l.visible ? 'var(--accent)' : 'var(--text-muted)', opacity: l.visible ? 1 : 0.45 }}>👁</button>}
+                                  <button title={l.muted ? '已静音（画面保留）' : '声音开启'} onClick={() => setLayers((p) => p.map((x, i) => (i === lIdx ? { ...x, muted: !x.muted } : x)))} style={{ color: l.muted ? 'var(--danger)' : 'var(--text-secondary)' }}>{l.muted ? '🔇' : '🔊'}</button>
+                                  <span className="ml-auto mono text-[10.5px]" style={{ color: 'var(--text-secondary)' }}>{isAudio ? `${l.volume}%` : `${l.opacity}%`}</span>
+                                </div>
+                              )}
                             </td>
                             {cues.map((cue, cIdx) => {
+                              const k = cellKey(lIdx, cIdx);
                               const cell = getCell(lIdx, cIdx);
+
+                              // LABEL LAYER CELL: double-click inline text edit, single-click opens Label Inspector
+                              if (isLabel) {
+                                const isSelLb = inspectorTarget === 'labelCell' && selectedCell.layerIdx === lIdx && selectedCell.cueIdx === cIdx;
+                                const isEditing = editingLabelKey === k;
+                                const lbText = cell?.labelText || '';
+                                const lbColor = cell?.labelColor || '#f8fafc';
+                                const lbSize = cell?.labelSize || 12;
+                                const commitLabel = (val: string) => {
+                                  setCells((prev) => {
+                                    const existing = prev[k] || createCellData(testMedia[0], cues[0]?.id || '');
+                                    return {
+                                      ...prev,
+                                      [k]: { ...existing, mediaId: '', labelText: val, labelColor: existing.labelColor || '#f8fafc', labelSize: existing.labelSize || 12 }
+                                    };
+                                  });
+                                  setEditingLabelKey(null);
+                                };
+                                return (
+                                  <td key={cue.id}
+                                    onClick={() => {
+                                      if (editingLabelKey && editingLabelKey !== k) setEditingLabelKey(null);
+                                      setSelectedCell({ layerIdx: lIdx, cueIdx: cIdx });
+                                      setSelectedLayerIdx(lIdx);
+                                      setInspectorTarget('labelCell');
+                                    }}
+                                    onDoubleClick={(e) => {
+                                      e.stopPropagation();
+                                      setSelectedCell({ layerIdx: lIdx, cueIdx: cIdx });
+                                      setSelectedLayerIdx(lIdx);
+                                      setInspectorTarget('labelCell');
+                                      setEditingLabelKey(k);
+                                    }}
+                                    className={`w-[154px] min-w-[154px] max-w-[154px] h-[48px] rounded px-2 py-1.5 align-middle cursor-pointer border ${lbText ? 'ma3-keycap' : 'ma3-slot-empty'}`}
+                                    style={{
+                                      background: isSelLb ? 'rgba(234,179,8,0.14)' : lbText ? 'var(--runshow-keycap)' : undefined,
+                                      borderColor: isSelLb ? '#facc15' : lbText ? 'var(--runshow-cell-border)' : '#181a21'
+                                    }}>
+                                    {isEditing ? (
+                                      <input
+                                        autoFocus
+                                        defaultValue={lbText}
+                                        onClick={(e) => e.stopPropagation()}
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Enter') { e.preventDefault(); commitLabel((e.target as HTMLInputElement).value); }
+                                          if (e.key === 'Escape') { e.preventDefault(); setEditingLabelKey(null); }
+                                        }}
+                                        onBlur={(e) => commitLabel(e.target.value)}
+                                        className="w-full h-8 px-1.5 rounded border outline-none font-semibold"
+                                        style={{ background: '#07080a', borderColor: '#facc15', color: lbColor, fontSize: `${lbSize}px`, userSelect: 'text' }}
+                                      />
+                                    ) : lbText ? (
+                                      <div className="font-semibold leading-snug line-clamp-2 break-words" style={{ color: lbColor, fontSize: `${lbSize}px` }}>{lbText}</div>
+                                    ) : (
+                                      <div className="text-[10.5px] italic" style={{ color: '#454a57' }}>双击输入备注…</div>
+                                    )}
+                                  </td>
+                                );
+                              }
+
                               const media = cell ? findMedia(cell.mediaId) : null;
                               const isSelC = inspectorTarget === 'cell' && selectedCell.layerIdx === lIdx && selectedCell.cueIdx === cIdx;
                               const isActC = cIdx === activeCueIdx && !!media && playState !== 'stopped';
@@ -2747,6 +2847,7 @@ export const AppConsole: React.FC = () => {
                                       try {
                                         const src = JSON.parse(cellRaw) as { lIdx: number; cIdx: number };
                                         if (src.lIdx === lIdx && src.cIdx === cIdx) return;
+                                        if (layers[src.lIdx]?.kind === 'label') return;
                                         if (isCellPlaying(src.lIdx, src.cIdx)) {
                                           showToastMsg('播放中的单元格不支持移动位置');
                                           return;
@@ -2771,7 +2872,6 @@ export const AppConsole: React.FC = () => {
                                     const mid = e.dataTransfer.getData('text/svp-media-id');
                                     const m = findMedia(mid);
                                     if (!m) return;
-                                    const k = cellKey(lIdx, cIdx);
                                     setCells((prev) => ({ ...prev, [k]: createCellData(m, cues[0]?.id || '') }));
                                     setSelectedCell({ layerIdx: lIdx, cueIdx: cIdx }); setInspectorTarget('cell');
                                   }}
@@ -2784,14 +2884,17 @@ export const AppConsole: React.FC = () => {
                                     setSelectedCell({ layerIdx: lIdx, cueIdx: cIdx }); setInspectorTarget('cell');
                                     setCtxMenu({ kind: 'cell', lIdx, cIdx, x: e.clientX, y: e.clientY });
                                   }}
-                                  className="w-[152px] min-w-[152px] max-w-[152px] h-[60px] rounded p-2 align-top cursor-pointer border"
-                                  style={{ background: isSelC ? 'var(--accent-soft)' : 'var(--bg-input)', borderColor: isSelC ? 'var(--accent)' : isActC ? 'var(--ok)' : 'var(--border-subtle)' }}>
+                                  className={`w-[154px] min-w-[154px] max-w-[154px] h-[64px] rounded p-2 align-top cursor-pointer border ${media ? 'ma3-keycap' : 'ma3-slot-empty'}`}
+                                  style={{
+                                    background: isSelC ? 'var(--accent-soft)' : isActC ? '#142119' : media ? 'var(--runshow-keycap)' : undefined,
+                                    borderColor: isSelC ? 'var(--accent)' : isActC ? 'var(--ok)' : media ? 'var(--runshow-cell-border)' : '#181a21'
+                                  }}>
                                   {media && cell && (
                                     <div className="h-full flex flex-col justify-between">
                                       <div className="flex items-center justify-between gap-1">
                                         <div className="flex items-center gap-1.5 min-w-0">
                                           <span className="w-1.5 h-3.5 rounded-sm shrink-0" style={{ background: media.colorA || media.params?.color || 'var(--accent)' }} />
-                                          <span className="text-[11px] font-medium truncate">{media.name}</span>
+                                          <span className="text-[11.5px] font-semibold truncate">{media.name}</span>
                                         </div>
                                         <button
                                           onClick={(e) => {
@@ -2808,7 +2911,7 @@ export const AppConsole: React.FC = () => {
                                         <span className="text-[9px]" style={{ color: 'var(--text-muted)' }}>{media.codec}</span>
                                         <span id={`cell_t_${lIdx}_${cIdx}`} className="font-semibold" style={{ color: isActC ? '#fff' : 'var(--text-secondary)' }}>{fmtMS(cell.outPoint - cell.inPoint)}</span>
                                       </div>
-                                      <div className="w-full h-[3px] rounded-full overflow-hidden" style={{ background: 'var(--bg-surface)' }}>
+                                      <div className="w-full h-[3px] rounded-full overflow-hidden" style={{ background: 'rgba(0,0,0,0.65)' }}>
                                         <div id={`cell_b_${lIdx}_${cIdx}`} className="h-full" style={{ width: '0%', background: 'var(--accent)' }} />
                                       </div>
                                     </div>
@@ -2825,11 +2928,43 @@ export const AppConsole: React.FC = () => {
               </div>
             </div>
 
-            <div className="h-8 px-2.5 border-t flex items-center justify-between" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
+            <div className="h-8 px-2.5 border-t flex items-center justify-between" style={{ background: 'var(--runshow-header)', borderColor: 'var(--runshow-border)' }}>
               <div className="flex items-center gap-2">
                 <div className="flex items-center">
-                  <button onClick={() => { const n = videoLayerIndices.length + 1; setLayers((p) => { const fa = p.findIndex((x) => x.kind === 'audio'); const nl: LayerConfig = { ...createInitialLayers()[0], id: `l_${Date.now()}`, name: `Layer ${n}`, x: 200, y: 120 }; const cp = [...p]; if (fa === -1) cp.push(nl); else cp.splice(fa, 0, nl); return cp; }); }} className="px-2 py-0.5 text-[11px] pro-btn rounded-r-none">+ 视频层</button>
-                  <button onClick={() => { if (videoLayerIndices.length <= 1) return; const l = layers[selectedLayerIdx]; if (l && l.kind === 'video') { setLayers((p) => p.filter((_, i) => i !== selectedLayerIdx)); setSelectedLayerIdx(0); } }} className="px-1.5 py-0.5 text-[11px] pro-btn border-l-0 rounded-l-none">-</button>
+                  <button onClick={() => {
+                    const n = layers.filter((x) => x.kind === 'video').length + 1;
+                    setLayers((p) => {
+                      const fa = p.findIndex((x) => x.kind === 'audio');
+                      const nl: LayerConfig = { ...createInitialLayers()[0], id: `l_${Date.now()}`, name: `Layer ${n}`, x: 200, y: 120 };
+                      const cp = [...p];
+                      if (fa === -1) cp.push(nl); else cp.splice(fa, 0, nl);
+                      return cp;
+                    });
+                  }} className="px-2 py-0.5 text-[11px] pro-btn rounded-r-none">+ 视频层</button>
+                  <button onClick={() => {
+                    const vCount = layers.filter((x) => x.kind === 'video').length;
+                    if (vCount <= 1) return;
+                    const l = layers[selectedLayerIdx];
+                    if (l && l.kind === 'video') { setLayers((p) => p.filter((_, i) => i !== selectedLayerIdx)); setSelectedLayerIdx(0); }
+                  }} className="px-1.5 py-0.5 text-[11px] pro-btn border-l-0 rounded-l-none">-</button>
+                </div>
+                <div className="flex items-center">
+                  <button onClick={() => {
+                    const n = layers.filter((x) => x.kind === 'label').length + 1;
+                    const nl: LayerConfig = { ...createInitialLayers()[0], id: `lb_${Date.now()}`, name: `标签 ${n}`, kind: 'label', color: '#facc15' };
+                    setLayers((p) => [nl, ...p]);
+                    setSelectedLayerIdx(0);
+                    setSelectedCell({ layerIdx: 0, cueIdx: 0 });
+                    setInspectorTarget('labelCell');
+                  }} className="px-2 py-0.5 text-[11px] pro-btn rounded-r-none" style={{ borderColor: 'rgba(234,179,8,0.5)', color: '#facc15' }}>+ 标签层</button>
+                  <button onClick={() => {
+                    const sel = layers[selectedLayerIdx];
+                    const delIdx = sel?.kind === 'label' ? selectedLayerIdx : layers.findIndex((x) => x.kind === 'label');
+                    if (delIdx === -1) return;
+                    setLayers((p) => p.filter((_, i) => i !== delIdx));
+                    setSelectedLayerIdx(0);
+                    setInspectorTarget('layer');
+                  }} className="px-1.5 py-0.5 text-[11px] pro-btn border-l-0 rounded-l-none" style={{ borderColor: 'rgba(234,179,8,0.5)' }} title="删除标签图层">-</button>
                 </div>
                 <div className="flex items-center">
                   <button onClick={() => setLayers((p) => [...p, { ...createInitialLayers()[3], id: `a_${Date.now()}`, name: `Audio ${audioLayerIndices.length + 1}` }])} className="px-2 py-0.5 text-[11px] pro-btn rounded-r-none">+ 音频层</button>
@@ -2846,7 +2981,7 @@ export const AppConsole: React.FC = () => {
                 }} className="px-2 py-0.5 text-[11px] pro-btn">清空单元格</button>
               </div>
               <div className="mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                {videoLayerIndices.length} Layer · {audioLayerIndices.length} Audio · {cues.length} Cue
+                {layers.filter((x) => x.kind === 'video').length} Layer · {layers.filter((x) => x.kind === 'label').length > 0 ? `${layers.filter((x) => x.kind === 'label').length} 标签 · ` : ''}{audioLayerIndices.length} Audio · {cues.length} Cue
               </div>
             </div>
           </section>
@@ -2858,8 +2993,9 @@ export const AppConsole: React.FC = () => {
         {anyRight && (
           <aside style={{ width: layout.rightW }} className="shrink-0 flex flex-col min-h-0 overflow-hidden">
             {panels.preview && (
-              <section style={{ height: layout.pvwH, background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }} className="shrink-0 min-h-[140px] rounded border flex flex-col overflow-hidden">
-                <div className="h-8 px-2.5 border-b flex items-center justify-between gap-1.5" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
+              <section style={{ height: layout.pvwH }} className="shrink-0 min-h-[140px] rounded border flex flex-col overflow-hidden ma3-panel-inspector">
+                <div className="h-8 px-2.5 border-b flex items-center justify-between gap-1.5 relative" style={{ background: 'var(--inspector-header)', borderColor: 'var(--inspector-border)' }}>
+                  <div className="absolute top-0 left-0 right-0 h-[2px] pointer-events-none" style={{ background: 'linear-gradient(90deg, #f59e0b, transparent 65%)' }} />
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className="text-[11px] font-semibold px-1.5 h-full flex items-center panel-tab-active">预监</span>
                     <span className="mono text-[9px] px-1.5 py-0.5 rounded shrink-0" style={{ background: preview.mode === 'idle' ? 'var(--bg-surface)' : 'var(--accent-soft)', color: preview.mode === 'idle' ? 'var(--text-muted)' : 'var(--accent)' }}>
@@ -2877,7 +3013,7 @@ export const AppConsole: React.FC = () => {
                 <div className="flex-1 stage-grid relative overflow-hidden min-h-0">
                   <canvas ref={pvwCanvasRef} className="w-full h-full block" />
                 </div>
-                <div className="h-7 px-2 border-t flex items-center gap-2 shrink-0" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
+                <div className="h-7 px-2 border-t flex items-center gap-2 shrink-0" style={{ background: 'var(--inspector-header)', borderColor: 'var(--inspector-border)' }}>
                   <button onClick={() => setPreview((p) => ({ ...p, playing: !p.playing }))} className="cue-act-btn w-6 h-5 text-[10px]" style={{ color: 'var(--accent)' }}>{preview.playing ? '⏸' : '▶'}</button>
                   <input type="range" min={0} max={60} step={0.25} value={previewElapsedRef.current} onChange={(e) => { previewElapsedRef.current = Number(e.target.value); setPvwTimeDisplay(fmtMS(previewElapsedRef.current)); }} className="pro-slider flex-1" />
                   <span className="mono text-[10px] shrink-0" style={{ color: 'var(--text-secondary)' }}>{pvwTimeDisplay}</span>
@@ -2888,8 +3024,9 @@ export const AppConsole: React.FC = () => {
             {panels.preview && anyRightTabs && <div onMouseDown={(e) => startSplitter('pvw', e)} className="splitter-h" />}
 
             {anyRightTabs && (
-              <section style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-subtle)' }} className="flex-1 min-h-[160px] rounded border flex flex-col min-h-0 overflow-hidden">
-                <div className="h-8 px-1.5 border-b flex items-center gap-0.5" style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
+              <section className="flex-1 min-h-[160px] rounded border flex flex-col min-h-0 overflow-hidden ma3-panel-inspector">
+                <div className="h-8 px-1.5 border-b flex items-center gap-0.5 relative" style={{ background: 'var(--inspector-header)', borderColor: 'var(--inspector-border)' }}>
+                  <div className="absolute top-0 left-0 right-0 h-[2px] pointer-events-none" style={{ background: 'linear-gradient(90deg, #f59e0b, transparent 65%)' }} />
                   {panels.inspector && <button onClick={() => setRightTab('inspector')} className={`px-3 h-full text-[11px] font-semibold ${rightTab === 'inspector' ? 'panel-tab-active' : ''}`} style={rightTab !== 'inspector' ? { color: 'var(--text-secondary)' } : undefined}>属性</button>}
                   {panels.cuelist && <button onClick={() => setRightTab('cuelist')} className={`px-3 h-full text-[11px] font-semibold ${rightTab === 'cuelist' ? 'panel-tab-active' : ''}`} style={rightTab !== 'cuelist' ? { color: 'var(--text-secondary)' } : undefined}>CueList Pro</button>}
                   {panels.status && <button onClick={() => setRightTab('status')} className={`px-3 h-full text-[11px] font-semibold ${rightTab === 'status' ? 'panel-tab-active' : ''}`} style={rightTab !== 'status' ? { color: 'var(--text-secondary)' } : undefined}>播放状态</button>}
@@ -2899,6 +3036,80 @@ export const AppConsole: React.FC = () => {
                 {rightTab === 'inspector' && (
                   <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
                     {inspectorTarget === 'testmedia' && renderTestPatternEditor(findMedia(selectedMediaId))}
+
+                    {inspectorTarget === 'labelCell' && layers[selectedCell.layerIdx]?.kind === 'label' && (() => {
+                      const lbLayer = layers[selectedCell.layerIdx];
+                      const lbCue = cues[selectedCell.cueIdx];
+                      const k = cellKey(selectedCell.layerIdx, selectedCell.cueIdx);
+                      const cell = cells[k];
+                      const lbText = cell?.labelText || '';
+                      const lbColor = cell?.labelColor || '#f8fafc';
+                      const lbSize = cell?.labelSize || 12;
+                      const updateLabelCell = (patch: { labelText?: string; labelColor?: string; labelSize?: number }) => {
+                        if (!k) return;
+                        setCells((prev) => {
+                          const existing = prev[k] || createCellData(testMedia[0], cues[0]?.id || '');
+                          return {
+                            ...prev,
+                            [k]: { ...existing, mediaId: '', labelText: lbText, labelColor: lbColor, labelSize: lbSize, ...patch }
+                          };
+                        });
+                      };
+                      return (
+                        <div className="space-y-2.5">
+                          <div className="flex items-center gap-2">
+                            <span className="w-16 text-[11px]" style={{ color: 'var(--text-secondary)' }}>图层名称</span>
+                            <input value={lbLayer.name} onChange={(e) => setLayers((prev) => prev.map((x, i) => (i === selectedCell.layerIdx ? { ...x, name: e.target.value } : x)))} className="flex-1 pro-input" />
+                          </div>
+                          <div className="p-2.5 rounded border space-y-2" style={{ background: 'var(--inspector-card)', borderColor: 'var(--inspector-border)' }}>
+                            <div className="flex items-center justify-between text-[11px] font-semibold">
+                              <span>备注文字</span>
+                              <span className="mono text-[10px]" style={{ color: 'var(--text-muted)' }}>{lbCue?.title || ''}</span>
+                            </div>
+                            <input
+                              value={lbText}
+                              placeholder="也可双击表格单元格直接输入…"
+                              onChange={(e) => updateLabelCell({ labelText: e.target.value })}
+                              className="w-full pro-input py-1.5"
+                              style={{ userSelect: 'text' }}
+                            />
+                          </div>
+                          <div className="p-2.5 rounded border space-y-2" style={{ background: 'var(--inspector-card)', borderColor: 'var(--inspector-border)' }}>
+                            <div className="flex items-center justify-between text-[11px] font-semibold">
+                              <span>文字颜色</span>
+                              <span className="mono text-[10px]" style={{ color: lbColor }}>{lbColor}</span>
+                            </div>
+                            <div className="grid grid-cols-8 gap-1.5">
+                              {LABEL_PRESET_COLORS.map((hex) => (
+                                <button key={hex} onClick={() => updateLabelCell({ labelColor: hex })} className="h-5 rounded-sm" style={{ background: hex, outline: lbColor === hex ? '2px solid #fff' : 'none' }} />
+                              ))}
+                            </div>
+                          </div>
+                          <div className="p-2.5 rounded border space-y-2" style={{ background: 'var(--inspector-card)', borderColor: 'var(--inspector-border)' }}>
+                            <div className="flex items-center justify-between text-[11px] font-semibold">
+                              <span>文字字号</span>
+                              <span className="mono text-[10px]" style={{ color: '#facc15' }}>{lbSize} px</span>
+                            </div>
+                            <div className="grid grid-cols-5 gap-1.5">
+                              {LABEL_FONT_SIZES.map((sz) => (
+                                <button key={sz} onClick={() => updateLabelCell({ labelSize: sz })} className="py-1 rounded text-[11px] pro-btn"
+                                  style={lbSize === sz ? { background: '#eab308', borderColor: '#facc15', color: '#09090b', fontWeight: 700 } : undefined}>
+                                  {sz}px
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <button onClick={() => updateLabelCell({ labelText: '' })} className="py-1.5 text-[11px] pro-btn">清空当前备注</button>
+                            <button onClick={() => {
+                              setLayers((p) => p.filter((_, i) => i !== selectedCell.layerIdx));
+                              setSelectedLayerIdx(0);
+                              setInspectorTarget('layer');
+                            }} className="py-1.5 text-[11px] pro-btn text-rose-400">删除此标签层</button>
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     {inspectorTarget === 'screen' && screens[selectedScreenIdx] && (() => {
                       const sc = screens[selectedScreenIdx];
@@ -2972,23 +3183,6 @@ export const AppConsole: React.FC = () => {
                       return (
                         <div className="space-y-2.5">
                           <div className="flex items-center gap-2"><span className="w-16 text-[11px]" style={{ color: 'var(--text-secondary)' }}>Cue 名称</span><input value={cue.title} onChange={(e) => updateCue({ title: e.target.value })} className="flex-1 pro-input" /></div>
-                          <div className="flex items-center gap-2"><span className="w-16 text-[11px]" style={{ color: 'var(--text-secondary)' }}>节目名</span><input value={cue.name} onChange={(e) => updateCue({ name: e.target.value })} className="flex-1 pro-input" /></div>
-                          <div className="p-2 rounded border space-y-1.5" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
-                            <div className="flex items-center justify-between text-[11px]">
-                              <span style={{ color: 'var(--text-secondary)' }}>文字颜色</span>
-                              <div className="flex items-center gap-1">
-                                {['#eceef2', '#38bdf8', '#34d399', '#fbbf24', '#fb7185', '#a78bfa', '#22d3ee', '#fb923c'].map((hex) => (
-                                  <button key={hex} onClick={() => updateCue({ nameColor: hex })} className="w-4 h-4 rounded-sm" style={{ background: hex, outline: (cue.nameColor || '#eceef2') === hex ? '2px solid #fff' : 'none' }} />
-                                ))}
-                              </div>
-                            </div>
-                            <div className="flex items-center justify-between text-[11px]">
-                              <span style={{ color: 'var(--text-secondary)' }}>文字字号</span>
-                              <select value={cue.nameSize || 11} onChange={(e) => updateCue({ nameSize: Number(e.target.value) })} className="pro-select w-24">
-                                {[10, 11, 12, 14, 16].map((sz) => <option key={sz} value={sz}>{sz} px</option>)}
-                              </select>
-                            </div>
-                          </div>
                           <div className="rounded border overflow-hidden" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
                             <button onClick={() => toggleAcc('cuePalette')} className="w-full px-3 py-2 flex items-center justify-between text-[11px] font-semibold"><span>预设颜色</span><span>{acc.cuePalette ? '▾' : '▸'}</span></button>
                             {acc.cuePalette && <div className="p-2.5 grid grid-cols-6 gap-1.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>{CUE_PALETTE.map((hex) => <button key={hex} onClick={() => updateCue({ color: hex })} className="h-6 rounded" style={{ background: hex, outline: cue.color === hex ? '2px solid #fff' : 'none' }} />)}</div>}

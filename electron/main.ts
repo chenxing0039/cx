@@ -454,12 +454,18 @@ function probeLocalFile(filePath: string) {
   const isProCodec = !!proScan?.needsDecode || /^(HAP|DXV)/i.test(codec);
   const hasAlpha = proScan?.hasAlpha ?? probe?.hasAlpha ?? false;
 
+  let sizeBytes = 0;
+  try { sizeBytes = fs.statSync(filePath).size; } catch { /* ignore */ }
+  const format = ext.slice(1).toUpperCase() || 'FILE';
+
   return {
     name: path.basename(filePath),
     path: filePath,
     mediaUrl: `svp-media://${encodeURIComponent(filePath)}`,
     type,
     codec,
+    format,
+    sizeBytes,
     hasAlpha,
     needsDecode: isProCodec,
     pipeline: isProCodec ? 'Native FFmpeg HAP/DXV3 Decode' : (probe?.pipeline || 'GPU Hardware Decode'),
@@ -627,23 +633,149 @@ ipcMain.handle('svp:engine-ready', () => {
   return nativeEngineReady;
 });
 
+function parseFfmpegMetadata(stderr: string, filePath: string, sizeBytes: number) {
+  const ext = path.extname(filePath).toLowerCase();
+  const format = ext.slice(1).toUpperCase() || 'FILE';
+  let duration = 0;
+  let totalBitrateKbps = 0;
+  let width = 0;
+  let height = 0;
+  let videoCodec = '';
+  let videoBitrateKbps = 0;
+  let audioCodec = '';
+  let audioBitrateKbps = 0;
+  let hasAudio = false;
+
+  const durM = stderr.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
+  if (durM) {
+    duration = parseInt(durM[1], 10) * 3600 + parseInt(durM[2], 10) * 60 + parseFloat(durM[3]);
+  }
+  const totalBrM = stderr.match(/Duration:[^\n]*bitrate:\s*(\d+)\s*kb\/s/i);
+  if (totalBrM) totalBitrateKbps = parseInt(totalBrM[1], 10);
+
+  const lines = stderr.split(/\r?\n/);
+  for (const line of lines) {
+    if (!videoCodec && /Stream\s+#\d+:\d+.*Video:/i.test(line)) {
+      const vcM = line.match(/Video:\s*([a-zA-Z0-9_.-]+)(?:\s*\(([^)]+)\))?/i);
+      if (vcM) {
+        const raw = (vcM[1] || '').toLowerCase();
+        const tag = (vcM[2] || '').toLowerCase();
+        if (raw === 'hap' || tag.includes('hap')) {
+          if (tag.includes('hapm')) videoCodec = 'HAP Q Alpha';
+          else if (tag.includes('hap5') || tag.includes('hapa')) videoCodec = 'HAP Alpha';
+          else if (tag.includes('hapy')) videoCodec = 'HAP Q';
+          else videoCodec = 'HAP';
+        } else if (raw === 'dxv' || tag.includes('dxd')) {
+          videoCodec = (tag.includes('dxda') || tag.includes('dxd5')) ? 'DXV3 Alpha' : 'DXV3';
+        } else if (raw === 'h264') videoCodec = 'H.264';
+        else if (raw === 'hevc' || raw === 'h265') videoCodec = 'HEVC';
+        else if (raw === 'prores') videoCodec = 'ProRes';
+        else if (raw === 'vp9') videoCodec = 'VP9';
+        else if (raw === 'av1') videoCodec = 'AV1';
+        else videoCodec = raw.toUpperCase();
+      }
+      const resM = line.match(/,\s*(\d{2,5})x(\d{2,5})(?:\s|,|\[|$)/);
+      if (resM) {
+        width = parseInt(resM[1], 10);
+        height = parseInt(resM[2], 10);
+      }
+      const vbrM = line.match(/,\s*(\d+)\s*kb\/s/i);
+      if (vbrM) videoBitrateKbps = parseInt(vbrM[1], 10);
+    } else if (!hasAudio && /Stream\s+#\d+:\d+.*Audio:/i.test(line)) {
+      hasAudio = true;
+      const acM = line.match(/Audio:\s*([a-zA-Z0-9_.-]+)/i);
+      if (acM) {
+        const raw = (acM[1] || '').toLowerCase();
+        if (raw.startsWith('pcm')) audioCodec = 'PCM';
+        else if (raw === 'aac') audioCodec = 'AAC';
+        else if (raw === 'mp3' || raw === 'mp3float') audioCodec = 'MP3';
+        else if (raw === 'flac') audioCodec = 'FLAC';
+        else if (raw === 'opus') audioCodec = 'Opus';
+        else if (raw === 'ac3') audioCodec = 'AC3';
+        else audioCodec = raw.toUpperCase();
+      }
+      const abrM = line.match(/,\s*(\d+)\s*kb\/s/i);
+      if (abrM) {
+        audioBitrateKbps = parseInt(abrM[1], 10);
+      } else if (audioCodec === 'PCM') {
+        const srM = line.match(/(\d+)\s*Hz/i);
+        const sr = srM ? parseInt(srM[1], 10) : 48000;
+        const ch = /mono/i.test(line) ? 1 : 2;
+        const bits = /24/i.test(line) ? 24 : /32/i.test(line) ? 32 : 16;
+        audioBitrateKbps = Math.round((sr * ch * bits) / 1000);
+      }
+    }
+  }
+
+  if (!videoBitrateKbps && totalBitrateKbps > 0) {
+    videoBitrateKbps = Math.max(0, totalBitrateKbps - audioBitrateKbps);
+  }
+  if (!videoBitrateKbps && duration > 0 && sizeBytes > 0) {
+    videoBitrateKbps = Math.max(0, Math.round((sizeBytes * 8) / 1000 / duration) - audioBitrateKbps);
+  }
+
+  return {
+    format,
+    sizeBytes,
+    duration,
+    width,
+    height,
+    videoCodec,
+    videoBitrateKbps,
+    hasAudio,
+    audioCodec,
+    audioBitrateKbps
+  };
+}
+
 ipcMain.handle('svp:extract-thumb', async (_e, filePath: string) => {
   const ffmpeg = getFfmpegBinary();
-  if (!ffmpeg || !filePath || !fs.existsSync(filePath)) return { ok: false };
+  if (!filePath || !fs.existsSync(filePath)) return { ok: false };
   try {
     const st = fs.statSync(filePath);
-    const hash = crypto.createHash('md5').update(`thumb|${filePath}|${st.size}|${st.mtimeMs}`).digest('hex');
-    const cacheDir = path.join(app.getPath('userData'), 'thumb-cache');
-    fs.mkdirSync(cacheDir, { recursive: true });
-    const thumbFile = path.join(cacheDir, `${hash}.jpg`);
-    if (!fs.existsSync(thumbFile)) {
-      await new Promise<void>((resolve) => {
-        execFile(ffmpeg, ['-y', '-ss', '0.5', '-i', filePath, '-vframes', '1', '-vf', 'scale=160:-1', thumbFile], { windowsHide: true }, () => resolve());
-      });
+    const ext = path.extname(filePath).toLowerCase();
+    const isImage = ['.png', '.jpg', '.jpeg', '.webp'].includes(ext);
+    const isAudio = ['.wav', '.mp3', '.flac', '.aac'].includes(ext);
+    let stderrText = '';
+    let thumbUrl: string | undefined = isImage ? `svp-media://${encodeURIComponent(filePath)}` : undefined;
+
+    if (ffmpeg) {
+      const hash = crypto.createHash('md5').update(`thumb|${filePath}|${st.size}|${st.mtimeMs}`).digest('hex');
+      const cacheDir = path.join(app.getPath('userData'), 'thumb-cache');
+      fs.mkdirSync(cacheDir, { recursive: true });
+      const thumbFile = path.join(cacheDir, `${hash}.jpg`);
+
+      if (!isImage && !isAudio && !fs.existsSync(thumbFile)) {
+        stderrText = await new Promise<string>((resolve) => {
+          execFile(
+            ffmpeg,
+            ['-y', '-ss', '0.5', '-i', filePath, '-vframes', '1', '-vf', 'scale=160:-1', thumbFile],
+            { windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
+            (_err, _stdout, stderr) => resolve(stderr || '')
+          );
+        });
+      } else {
+        // Fast metadata-only probe (~20ms)
+        stderrText = await new Promise<string>((resolve) => {
+          execFile(
+            ffmpeg,
+            ['-i', filePath],
+            { windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
+            (_err, _stdout, stderr) => resolve(stderr || '')
+          );
+        });
+      }
+      if (!isImage && !isAudio && fs.existsSync(thumbFile)) {
+        thumbUrl = `svp-media://${encodeURIComponent(thumbFile)}`;
+      }
     }
-    if (fs.existsSync(thumbFile)) {
-      return { ok: true, thumbUrl: `svp-media://${encodeURIComponent(thumbFile)}` };
-    }
+
+    const meta = parseFfmpegMetadata(stderrText, filePath, st.size);
+    return {
+      ok: true,
+      thumbUrl,
+      ...meta
+    };
   } catch { /* ignore */ }
   return { ok: false };
 });

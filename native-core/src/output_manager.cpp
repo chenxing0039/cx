@@ -4,6 +4,11 @@
 #include <cstdio>
 
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h>
 #include <dwmapi.h>
 #endif
 
@@ -172,6 +177,15 @@ bool OutputManager::openOutputOnMonitor(GLFWwindow* mainWindow, int monitorIndex
 
   glfwSetWindowPos(win, mx, my);
   glfwSetWindowSize(win, mode->width, mode->height);
+#ifdef _WIN32
+  if (HWND hwnd = glfwGetWin32Window(win)) {
+    LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    ex = (ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) & ~WS_EX_APPWINDOW;
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+    SetWindowPos(hwnd, HWND_TOPMOST, mx, my, mode->width, mode->height,
+                 SWP_NOACTIVATE | SWP_FRAMECHANGED);
+  }
+#endif
   glfwShowWindow(win);
 
   OutputSlot slot;

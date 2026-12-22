@@ -3,41 +3,63 @@
 @tailwind utilities;
 
 :root, [data-theme="studio"] {
-  /* 演播暗夜 Studio Dark */
-  --bg-app: #0a0a0c;
-  --bg-header: #131417;
-  --bg-panel: #18191d;
-  --bg-surface: #212328;
-  --bg-surface-hover: #2a2d34;
-  --bg-card: #1d1f24;
-  --bg-input: #101114;
-  --border-subtle: #282b32;
-  --border-strong: #393d47;
-  --text-primary: #eceef2;
+  /* 演播暗夜 · MA3 深邃硬件控台层次 */
+  --bg-app: #020203;
+  --bg-header: #0e1013;
+  --bg-panel: #14161b;
+  --bg-surface: #1b1e25;
+  --bg-surface-hover: #242832;
+  --bg-card: #171c25;
+  --bg-input: #0a0b0e;
+  --border-subtle: #262933;
+  --border-strong: #373c4a;
+  --text-primary: #f1f3f7;
   --text-secondary: #a1a6b2;
-  --text-muted: #6c717e;
+  --text-muted: #6e7482;
   --accent: #3898ec;
   --accent-solid: #2580d8;
   --accent-soft: rgba(56, 152, 236, 0.16);
   --ok: #22c55e;
-  --warn: #f59e0b;
+  --warn: #eab308;
   --danger: #ef4444;
-  --stage-bg: #08090b;
+
+  /* MA3 四大板块深邃层次分舱 */
+  --stage-bg: #020203;
+  --stage-header: #0c0d10;
+  --stage-border: #22242a;
+  --media-bg: #11151b;
+  --media-header: #181e27;
+  --media-border: #263040;
+  --media-card-bg: #171c25;
+  --media-card-border: #2b3648;
+  --runshow-bg: #0a0b0e;
+  --runshow-header: #14161b;
+  --runshow-border: #2a2d36;
+  --runshow-sticky: #1c1f26;
+  --runshow-cue: #191c23;
+  --runshow-keycap: #171a21;
+  --runshow-slot: #060709;
+  --runshow-cell-border: #323744;
+  --inspector-bg: #171614;
+  --inspector-header: #211f1c;
+  --inspector-border: #35312b;
+  --inspector-card: #1e1c19;
+
   --stage-grid-sm: rgba(255, 255, 255, 0.035);
   --stage-grid-lg: rgba(255, 255, 255, 0.08);
 }
 
 [data-theme="obsidian"] {
   /* 钛金灰蓝 Titanium Slate */
-  --bg-app: #141923;
-  --bg-header: #1b2230;
-  --bg-panel: #202838;
-  --bg-surface: #283347;
-  --bg-surface-hover: #32405a;
-  --bg-card: #242e40;
-  --bg-input: #121721;
-  --border-subtle: #313d54;
-  --border-strong: #465778;
+  --bg-app: #090d14;
+  --bg-header: #141a26;
+  --bg-panel: #1a2230;
+  --bg-surface: #232d40;
+  --bg-surface-hover: #2d3a52;
+  --bg-card: #1f2839;
+  --bg-input: #0e131c;
+  --border-subtle: #2c384f;
+  --border-strong: #415273;
   --text-primary: #f0f5ff;
   --text-secondary: #b4c2dc;
   --text-muted: #7d8fae;
@@ -47,22 +69,41 @@
   --ok: #34d399;
   --warn: #fbbf24;
   --danger: #f43f5e;
-  --stage-bg: #0e131b;
+  --stage-bg: #070a0f;
+  --stage-header: #111621;
+  --stage-border: #242f44;
+  --media-bg: #151e2c;
+  --media-header: #1d293b;
+  --media-border: #2f405c;
+  --media-card-bg: #1b2536;
+  --media-card-border: #334563;
+  --runshow-bg: #0f141e;
+  --runshow-header: #182030;
+  --runshow-border: #2b374f;
+  --runshow-sticky: #202a3d;
+  --runshow-cue: #1d2738;
+  --runshow-keycap: #1c2536;
+  --runshow-slot: #0a0e16;
+  --runshow-cell-border: #34435e;
+  --inspector-bg: #1d2433;
+  --inspector-header: #262f42;
+  --inspector-border: #3a4761;
+  --inspector-card: #222b3d;
   --stage-grid-sm: rgba(180, 210, 255, 0.04);
   --stage-grid-lg: rgba(180, 210, 255, 0.09);
 }
 
 [data-theme="broadcast"] {
   /* 剧场暖钨 Theater Amber */
-  --bg-app: #14110e;
-  --bg-header: #1d1814;
-  --bg-panel: #241e19;
-  --bg-surface: #2e261f;
-  --bg-surface-hover: #3b3027;
-  --bg-card: #29221c;
-  --bg-input: #120f0c;
-  --border-subtle: #3d3228;
-  --border-strong: #574738;
+  --bg-app: #090706;
+  --bg-header: #171310;
+  --bg-panel: #1f1a15;
+  --bg-surface: #2a231c;
+  --bg-surface-hover: #362c24;
+  --bg-card: #251f19;
+  --bg-input: #0f0c0a;
+  --border-subtle: #382e25;
+  --border-strong: #524335;
   --text-primary: #f8f3eb;
   --text-secondary: #c9bba8;
   --text-muted: #8f806e;
@@ -72,7 +113,26 @@
   --ok: #22c55e;
   --warn: #fbbf24;
   --danger: #ef4444;
-  --stage-bg: #0d0b09;
+  --stage-bg: #050403;
+  --stage-header: #130f0c;
+  --stage-border: #2e251d;
+  --media-bg: #191512;
+  --media-header: #241e19;
+  --media-border: #3b3127;
+  --media-card-bg: #221c17;
+  --media-card-border: #403429;
+  --runshow-bg: #120f0c;
+  --runshow-header: #1d1713;
+  --runshow-border: #362c23;
+  --runshow-sticky: #261f19;
+  --runshow-cue: #231c16;
+  --runshow-keycap: #211b15;
+  --runshow-slot: #0c0907;
+  --runshow-cell-border: #423529;
+  --inspector-bg: #221c16;
+  --inspector-header: #2d251e;
+  --inspector-border: #473a2e;
+  --inspector-card: #28211a;
   --stage-grid-sm: rgba(255, 220, 170, 0.04);
   --stage-grid-lg: rgba(255, 220, 170, 0.09);
 }
@@ -85,7 +145,7 @@ body {
 }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-variant-numeric: tabular-nums; }
 ::-webkit-scrollbar { width: 6px; height: 6px; }
-::-webkit-scrollbar-track { background: var(--bg-panel); }
+::-webkit-scrollbar-track { background: var(--bg-app); }
 ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 3px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
 
@@ -123,6 +183,7 @@ input[type="range"].pro-slider::-webkit-slider-thumb {
 .pro-btn {
   background: var(--bg-surface); border: 1px solid var(--border-subtle); color: var(--text-primary);
   border-radius: 4px; transition: background 0.12s ease, border-color 0.12s ease;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 1px 2px rgba(0, 0, 0, 0.45);
 }
 .pro-btn:hover { background: var(--bg-surface-hover); border-color: var(--border-strong); }
 
@@ -130,6 +191,7 @@ input[type="range"].pro-slider::-webkit-slider-thumb {
   height: 22px; border-radius: 3px; border: 1px solid var(--border-subtle);
   background: var(--bg-input); display: inline-flex; align-items: center; justify-content: center;
   transition: background 0.12s ease, border-color 0.12s ease; cursor: pointer;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
 }
 .cue-act-btn:hover { border-color: var(--border-strong); background: var(--bg-surface-hover); }
 
@@ -143,24 +205,60 @@ input[type="range"].pro-slider::-webkit-slider-thumb {
   background: var(--bg-panel);
 }
 
-.splitter-v { width: 5px; cursor: col-resize; flex-shrink: 0; position: relative; background: transparent; }
-.splitter-v:hover, .splitter-v.dragging { background: var(--accent-soft); }
-.splitter-v::after { content: ""; position: absolute; top: 50%; left: 2px; transform: translateY(-50%); width: 1px; height: 28px; background: var(--border-strong); }
+/* MA3 硬件控台深邃层次分舱与立体键帽 */
+.ma3-panel-media {
+  background: var(--media-bg) !important;
+  border-color: var(--media-border) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 4px 12px rgba(0, 0, 0, 0.65);
+}
+.ma3-panel-stage {
+  background: var(--stage-bg) !important;
+  border-color: var(--stage-border) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 4px 12px rgba(0, 0, 0, 0.7);
+}
+.ma3-panel-runshow {
+  background: var(--runshow-bg) !important;
+  border-color: var(--runshow-border) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 4px 12px rgba(0, 0, 0, 0.7);
+}
+.ma3-panel-inspector {
+  background: var(--inspector-bg) !important;
+  border-color: var(--inspector-border) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 4px 12px rgba(0, 0, 0, 0.65);
+}
+.ma3-keycap {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.11), inset 0 -1px 0 rgba(0, 0, 0, 0.6), 0 3px 6px rgba(0, 0, 0, 0.6);
+}
+.ma3-slot-empty {
+  background: var(--runshow-slot) !important;
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.85), inset 0 0 0 1px rgba(255, 255, 255, 0.03);
+}
+.ma3-sticky-col {
+  position: sticky;
+  left: 0;
+  z-index: 20;
+  box-shadow: 8px 0 16px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
 
-.splitter-h { height: 5px; cursor: row-resize; flex-shrink: 0; position: relative; background: transparent; }
+.splitter-v { width: 6px; cursor: col-resize; flex-shrink: 0; position: relative; background: transparent; }
+.splitter-v:hover, .splitter-v.dragging { background: var(--accent-soft); }
+.splitter-v::after { content: ""; position: absolute; top: 50%; left: 2px; transform: translateY(-50%); width: 2px; height: 28px; border-radius: 1px; background: var(--border-strong); }
+
+.splitter-h { height: 6px; cursor: row-resize; flex-shrink: 0; position: relative; background: transparent; }
 .splitter-h:hover, .splitter-h.dragging { background: var(--accent-soft); }
-.splitter-h::after { content: ""; position: absolute; left: 50%; top: 2px; transform: translateX(-50%); height: 1px; width: 28px; background: var(--border-strong); }
+.splitter-h::after { content: ""; position: absolute; left: 50%; top: 2px; transform: translateX(-50%); height: 2px; width: 28px; border-radius: 1px; background: var(--border-strong); }
 
 .media-card {
-  background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: 6px;
+  background: var(--media-card-bg); border: 1px solid var(--media-card-border); border-radius: 5px;
   padding: 6px; display: flex; align-items: center; gap: 8px; cursor: grab;
   transition: background 0.12s, border-color 0.12s;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 2px 4px rgba(0, 0, 0, 0.45);
 }
 .media-card:hover { background: var(--bg-surface-hover); border-color: var(--border-strong); }
 .media-card.selected { background: var(--accent-soft); border-color: var(--accent); }
 .media-card.flash-locate { outline: 2px solid #f59e0b; background: rgba(245, 158, 11, 0.18); }
 
-.vu-bar-track { width: 7px; height: 100%; border-radius: 2px; background: #14161a; border: 1px solid #262930; position: relative; overflow: hidden; }
+.vu-bar-track { width: 7px; height: 100%; border-radius: 2px; background: #0c0d10; border: 1px solid #262930; position: relative; overflow: hidden; }
 .vu-bar-gradient { position: absolute; inset: 0; background: linear-gradient(to top, #16a34a 0%, #22c55e 52%, #eab308 74%, #f97316 88%, #ef4444 100%); }
-.vu-bar-mask { position: absolute; top: 0; left: 0; right: 0; background: #14161a; transition: height 65ms linear; }
+.vu-bar-mask { position: absolute; top: 0; left: 0; right: 0; background: #0c0d10; transition: height 65ms linear; }
 .cell-drop-active { outline: 1px dashed var(--accent) !important; background: var(--accent-soft) !important; }
