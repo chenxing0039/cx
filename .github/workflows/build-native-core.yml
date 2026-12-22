@@ -1,0 +1,72 @@
+name: Build SVP 3.0 Native C++ Core (Phase 1 Windows x64)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'native-core/**'
+      - '.github/workflows/build-native-core.yml'
+  workflow_dispatch:
+
+jobs:
+  build-native-win64:
+    name: Windows x64 Native C++ Core (libmpv + OpenGL 3.3)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure & Build Native C++ Core (MSVC 2022 x64)
+        shell: pwsh
+        run: |
+          cmake -S native-core -B native-core/build -G "Visual Studio 17 2022" -A x64
+          cmake --build native-core/build --config Release --parallel
+
+      - name: Download Official libmpv-2.dll (x86_64 Windows)
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $headers = @{ "User-Agent" = "svp-native-core-ci" }
+          if ($env:GITHUB_TOKEN) { $headers["Authorization"] = "Bearer $env:GITHUB_TOKEN" }
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest" -Headers $headers
+          $asset = $rel.assets | Where-Object { $_.name -match "^mpv-dev-x86_64-\d{8}-git-.*\.7z$" -and $_.name -notmatch "v3" } | Select-Object -First 1
+          if (-not $asset) {
+            $asset = $rel.assets | Where-Object { $_.name -like "mpv-dev-x86_64-*.7z" } | Select-Object -First 1
+          }
+          if (-not $asset) { throw "Could not find mpv-dev-x86_64 asset in shinchiro/mpv-winbuild-cmake" }
+          Write-Host "Downloading $($asset.name) ..."
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile mpv-dev.7z
+          7z x mpv-dev.7z -ompv-dev -y
+
+      - name: Package Portable Native Core Test Bundle
+        shell: pwsh
+        run: |
+          $outDir = "dist-native/SVP_Native_Core_Win64"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          Copy-Item "native-core/build/Release/SVP_Native_Core.exe" "$outDir/SVP_Native_Core.exe"
+          $dll = Get-ChildItem -Path "mpv-dev" -Recurse -Filter "libmpv-2.dll" | Select-Object -First 1
+          if (-not $dll) { throw "libmpv-2.dll not found in extracted archive!" }
+          Copy-Item $dll.FullName "$outDir/libmpv-2.dll"
+          @"
+          SVP 3.0 原生 C++ 播放内核 - 第一阶段实机测试版 (Windows x64)
+          ============================================================
+          运行方式：直接双击 SVP_Native_Core.exe（请勿将 libmpv-2.dll 移走）。
+
+          重点验收清单：
+          1. 原生零转码秒开播放 HAP / HAP Alpha / DXV3 / H.264 / HEVC（支持直接拖入窗口或点击「加载」）；
+          2. 总进度条与单图层进度条任意丝滑拖动（含 HAP / DXV3）；
+          3. 点击「复制到全层」让多个图层播放同一个视频，任意开关单层「有声/静音」，验证绝不倍速；
+          4. 左侧选择任意物理扩展屏开启无边框输出（最多 4 路），验证 0ms 同步、零白边、零 2 秒闪黑、暂停定格不黑屏；
+          5. 播放中点击「HOLD 冻结输出」再取消 HOLD，验证扩展屏瞬间无缝恢复实时画面，绝不退回开头卡死；
+          6. 右侧实时 GPU 着色器测试调色、裁剪、羽化、色键/亮度抠像、缩放与混合模式。
+          "@ | Set-Content -Encoding UTF8 "$outDir/使用说明.txt"
+          Compress-Archive -Path "$outDir/*" -DestinationPath "dist-native/SVP_Native_Core_Test_Win64.zip" -Force
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload Windows Native Core Test Bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: SVP-3.0-Native-Core-Test-Win64
+          path: dist-native/SVP_Native_Core_Test_Win64.zip
+          retention-days: 30

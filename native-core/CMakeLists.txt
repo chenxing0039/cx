@@ -1,0 +1,83 @@
+cmake_minimum_required(VERSION 3.20)
+project(SVP_Native_Core VERSION 3.0.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+include(FetchContent)
+
+# 1. GLFW 3.4 (static)
+set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+  glfw
+  GIT_REPOSITORY https://github.com/glfw/glfw.git
+  GIT_TAG 3.4
+  GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(glfw)
+
+# 2. Dear ImGui v1.91.8
+FetchContent_Declare(
+  imgui
+  GIT_REPOSITORY https://github.com/ocornut/imgui.git
+  GIT_TAG v1.91.8
+  GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(imgui)
+
+add_library(imgui_lib STATIC
+  ${imgui_SOURCE_DIR}/imgui.cpp
+  ${imgui_SOURCE_DIR}/imgui_draw.cpp
+  ${imgui_SOURCE_DIR}/imgui_tables.cpp
+  ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+  ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
+  ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp
+)
+target_include_directories(imgui_lib PUBLIC
+  ${imgui_SOURCE_DIR}
+  ${imgui_SOURCE_DIR}/backends
+)
+target_link_libraries(imgui_lib PUBLIC glfw)
+
+# 3. SVP Native Core Executable
+set(SVP_SOURCES
+  src/main.cpp
+  src/gl_loader.cpp
+  src/mpv_bridge.cpp
+  src/layer_player.cpp
+  src/compositor.cpp
+  src/output_manager.cpp
+  src/win_dialogs.cpp
+)
+
+if(WIN32)
+  add_executable(SVP_Native_Core WIN32 ${SVP_SOURCES})
+else()
+  add_executable(SVP_Native_Core ${SVP_SOURCES})
+endif()
+
+target_include_directories(SVP_Native_Core PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${CMAKE_CURRENT_SOURCE_DIR}/third_party
+)
+
+find_package(OpenGL REQUIRED)
+
+target_link_libraries(SVP_Native_Core PRIVATE
+  glfw
+  imgui_lib
+  OpenGL::GL
+)
+
+if(WIN32)
+  target_link_libraries(SVP_Native_Core PRIVATE comdlg32 ole32 shell32 dwmapi)
+  target_compile_definitions(SVP_Native_Core PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
+  if(MSVC)
+    target_compile_options(SVP_Native_Core PRIVATE /utf-8 /W3)
+    set_target_properties(SVP_Native_Core PROPERTIES LINK_FLAGS "/ENTRY:mainCRTStartup")
+  endif()
+endif()

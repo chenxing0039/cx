@@ -285,3 +285,15 @@
    - 删除主界面底部 `EXT TC ... 60.0 fps` 无意义状态栏；
    - 放大顶部菜单栏（高度 80px、Logo 28px、标题 16px、菜单文字 14px 及更宽裕下拉项）；
    - 放大舞台预览顶栏文字（13px 加粗）并加大「屏幕」与「Layer」按钮组之间的间距，不再拥挤。
+
+## 21. 架构切换：纯原生 C++ 播放与多屏渲染内核（第一阶段实机测试版）
+
+根据用户明确决定（方案 2），彻底放弃 Electron `<video>` + 2D Canvas 播放方案，在 `native-core/` 下新建纯原生 **C++20 + libmpv + OpenGL 3.3 共享显存上下文 + GLSL 着色器 + Dear ImGui** 内核工程（第一阶段 Windows x64 实机验证版）：
+
+1. **零转码原生解码 (`layer_player.cpp` + `mpv_bridge.cpp`)**：
+   - 运行时动态加载官方 `libmpv-2.dll`（内置完整 FFmpeg 与 Windows D3D11VA 硬件解码），**原生直解 HAP / HAP Alpha / HAP Q / DXV3 / DXV3 Alpha / H.264 / HEVC / MOV / MP4**，无需任何离线转码缓存；
+   - 每个 Layer 拥有完全独立的 `mpv_handle` 与 `GLuint fbo/tex`，彻底根治多图层同视频开声倍速问题，并实现毫秒级精准进度条拖动。
+2. **单次解码、显存共享多屏输出 (`compositor.cpp` + `output_manager.cpp`)**：
+   - 最多 4 路原生 Win32 无边框扩展屏窗口与主窗口共享 OpenGL 3.3 显存上下文，直接采样同一张 GPU 合成纹理，实现预览与扩展屏 **0ms 完全同步**、零白边、零 2 秒闪黑、暂停定格不黑屏；
+   - **HOLD 纯显存定格**：按下 HOLD 时仅执行一次 GPU `glBlitFramebuffer` 锁存静态帧到 `holdFbo`，底层解码继续正常推进，取消 HOLD 下一帧（16ms）即恢复实时画面，彻底杜绝退回开头卡死；
+   - **真 GPU GLSL 着色器**：实时 60fps 硬件执行亮度/对比度/饱和度/伽马/色温/RGB/色相、四边裁剪、四边羽化、色键与亮度抠像、缩放与混合模式。
