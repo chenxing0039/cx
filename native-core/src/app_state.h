@@ -10,6 +10,7 @@
 #include "project_io.h"
 
 #include <GLFW/glfw3.h>
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <vector>

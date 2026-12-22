@@ -1,6 +1,7 @@
 #pragma once
 
 #include "types.h"
+#include <array>
 #include <string>
 #include <unordered_map>
 
@@ -12,7 +13,7 @@ public:
   static LangId lang() { return current_; }
 
   static const char* tr(const char* key) {
-    static const std::unordered_map<std::string, const char*[5]> dict = {
+    static const std::unordered_map<std::string, std::array<const char*, 5>> dict = {
       // Top menus
       { "menu.file",        { "文件", "檔案", "File", "파일", "ファイル" } },
       { "menu.edit",        { "编辑", "編輯", "Edit", "편집", "編集" } },
