@@ -10,8 +10,9 @@ static void* getGlProcAddress(void* /*ctx*/, const char* name) {
   return reinterpret_cast<void*>(glfwGetProcAddress(name));
 }
 
-LayerPlayer::LayerPlayer(const std::string& name) {
+LayerPlayer::LayerPlayer(const std::string& name, const std::string& id) {
   params.name = name;
+  params.id = id.empty() ? name : id;
 }
 
 LayerPlayer::~LayerPlayer() {
@@ -187,33 +188,52 @@ void LayerPlayer::seekAbsolute(double seconds) {
   needsRender_.store(true, std::memory_order_release);
 }
 
-void LayerPlayer::syncAudioAndSpeed(float masterVolume) {
+void LayerPlayer::setAudioDevice(const std::string& deviceName) {
+  if (!mpv_) return;
+  const char* dev = deviceName.empty() ? "auto" : deviceName.c_str();
+  mpv::api().set_property_string(mpv_, "audio-device", dev);
+}
+
+std::string LayerPlayer::queryAudioDeviceListJson() const {
+  if (!mpv_) return "[]";
+  char* raw = mpv::api().get_property_string(mpv_, "audio-device-list");
+  if (!raw) return "[]";
+  std::string out(raw);
+  mpv::api().free_mem(raw);
+  return out;
+}
+
+void LayerPlayer::syncAudioAndSpeed(float masterVolume, bool extraMute, float cellVol, float cellSpeed, bool cellLoop) {
   if (!mpv_) return;
   const auto& a = mpv::api();
 
   // Only update mpv properties when values actually change — ZERO per-frame property spam!
-  bool shouldMute = params.muted || !params.visible || masterVolume <= 0.01f || params.volume <= 0.01f;
+  bool shouldMute = params.muted || extraMute || (!params.isAudioOnly && !params.visible) || masterVolume <= 0.01f || params.volume <= 0.01f || cellVol <= 0.01f;
   if (shouldMute != lastAppliedMuted_) {
     int flag = shouldMute ? 1 : 0;
     a.set_property(mpv_, "mute", MPV_FORMAT_FLAG, &flag);
     lastAppliedMuted_ = shouldMute;
   }
 
-  double effVol = std::clamp(static_cast<double>(params.volume) * (static_cast<double>(masterVolume) / 100.0), 0.0, 100.0);
+  double effVol = std::clamp(
+    static_cast<double>(params.volume) * (static_cast<double>(cellVol) / 100.0) * (static_cast<double>(masterVolume) / 100.0),
+    0.0, 100.0
+  );
   if (std::abs(effVol - lastAppliedVol_) > 0.25) {
     a.set_property(mpv_, "volume", MPV_FORMAT_DOUBLE, &effVol);
     lastAppliedVol_ = effVol;
   }
 
-  double spd = std::clamp(static_cast<double>(params.speed), 0.1, 4.0);
+  double spd = std::clamp(static_cast<double>(params.speed) * static_cast<double>(cellSpeed), 0.1, 4.0);
   if (std::abs(spd - lastAppliedSpeed_) > 0.005) {
     a.set_property(mpv_, "speed", MPV_FORMAT_DOUBLE, &spd);
     lastAppliedSpeed_ = spd;
   }
 
-  if (params.loop != lastAppliedLoop_) {
-    a.set_property_string(mpv_, "loop-file", params.loop ? "inf" : "no");
-    lastAppliedLoop_ = params.loop;
+  bool effLoop = params.loop && cellLoop;
+  if (effLoop != lastAppliedLoop_) {
+    a.set_property_string(mpv_, "loop-file", effLoop ? "inf" : "no");
+    lastAppliedLoop_ = effLoop;
   }
 }
 

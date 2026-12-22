@@ -22,9 +22,14 @@ enum class BlendMode : int {
 };
 
 struct LayerParams {
+  std::string id = "layer_1";
   std::string name = "Layer 1";
+  bool isAudioOnly = false;
   bool visible = true;
+  bool locked = false;
   bool muted = false;
+  bool showLabel = true;
+  bool showCoords = true;
   float volume = 100.0f;    // 0..100
   float opacity = 100.0f;   // 0..100
   float speed = 1.0f;       // 0.25..4.0
@@ -62,7 +67,7 @@ struct LayerParams {
 
 class LayerPlayer {
 public:
-  explicit LayerPlayer(const std::string& name);
+  explicit LayerPlayer(const std::string& name, const std::string& id = "");
   ~LayerPlayer();
 
   LayerPlayer(const LayerPlayer&) = delete;
@@ -77,8 +82,10 @@ public:
   void setPaused(bool paused);
   void stopAndReset();
   void seekAbsolute(double seconds);
+  void setAudioDevice(const std::string& deviceName);
+  std::string queryAudioDeviceListJson() const;
 
-  void syncAudioAndSpeed(float masterVolume);
+  void syncAudioAndSpeed(float masterVolume, bool extraMute = false, float cellVol = 100.0f, float cellSpeed = 1.0f, bool cellLoop = true);
   void updateAndRenderToFbo();
 
   GLuint textureId() const { return tex_; }
@@ -94,6 +101,9 @@ public:
   const std::string& fileName() const { return fileName_; }
   const std::string& codecName() const { return codecName_; }
   const std::string& hwdecCurrent() const { return hwdecCurrent_; }
+
+  // Currently loaded media ID (for Cue switching & Pattern rendering)
+  std::string activeMediaId;
 
   LayerParams params;
 

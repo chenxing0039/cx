@@ -2,11 +2,19 @@
 
 #include "gl_loader.h"
 #include "layer_player.h"
+#include "types.h"
+#include "test_patterns.h"
 
 #include <memory>
 #include <vector>
 
 namespace svp {
+
+struct RenderLayerSlot {
+  const LayerPlayer* player = nullptr;
+  const CellConfig* cell = nullptr;
+  const MediaItem* media = nullptr;
+};
 
 class StageCompositor {
 public:
@@ -17,16 +25,22 @@ public:
   void destroy();
   void resize(int stageW, int stageH);
 
-  // Composite all visible layers (bottom-to-top: index N-1 down to 0, so Layer 1 is on top)
+  // Composite all visible layers (bottom-to-top: index N-1 down to 0) + optional smooth crossfade
   void renderStage(
-    const std::vector<std::unique_ptr<LayerPlayer>>& layers,
-    float masterBrightness
+    const std::vector<RenderLayerSlot>& slots,
+    PatternRenderer& patternRenderer,
+    float masterBrightness,
+    float timeSec
   );
 
-  // Capture current live stageFbo into holdFbo in 1 GPU blit (zero decoder pause!)
+  // Start a smooth GPU crossfade from current presented frame to incoming Cue over durationSec
+  void beginCrossfade(float durationSec, float nowSec);
+  bool isCrossfading() const { return fadeActive_; }
+
+  // Capture current live presented frame into holdFbo in 1 GPU blit (zero decoder pause!)
   void captureHoldFrame();
 
-  GLuint liveTexture() const { return stageTex_; }
+  GLuint liveTexture() const { return fadeActive_ ? presentTex_ : stageTex_; }
   GLuint holdTexture() const { return holdTex_; }
   int width() const { return stageW_; }
   int height() const { return stageH_; }
@@ -43,10 +57,21 @@ private:
   GLuint stageTex_ = 0;
   GLuint holdFbo_ = 0;
   GLuint holdTex_ = 0;
+  GLuint fadeFromFbo_ = 0;
+  GLuint fadeFromTex_ = 0;
+  GLuint presentFbo_ = 0;
+  GLuint presentTex_ = 0;
+
+  bool fadeActive_ = false;
+  float fadeStartSec_ = 0.0f;
+  float fadeDurationSec_ = 0.5f;
 
   GLuint program_ = 0;
+  GLuint fadeProgram_ = 0;
   GLuint vao_ = 0;
   GLuint vbo_ = 0;
+  GLuint fsVao_ = 0;
+  GLuint fsVbo_ = 0;
 };
 
 } // namespace svp

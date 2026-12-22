@@ -23,7 +23,6 @@ void main() {
   float s = sin(uRotationRad);
   vec2 rotated = vec2(local.x * c - local.y * s, local.x * s + local.y * c);
   vec2 stagePos = uLayerCenter + rotated;
-  // Convert top-left stage pixels to NDC (-1..+1, Y up)
   vec2 ndc;
   ndc.x = (stagePos.x / uStageSize.x) * 2.0 - 1.0;
   ndc.y = 1.0 - (stagePos.y / uStageSize.y) * 2.0;
@@ -44,12 +43,12 @@ uniform int uScaleMode;      // 0=Fit, 1=Fill, 2=Stretch
 
 uniform float uOpacity;
 uniform float uMasterBright;
-uniform float uBrightness;   // 1.0 = 100%
-uniform float uContrast;     // 1.0 = 100%
-uniform float uSaturation;   // 1.0 = 100%
-uniform float uGamma;        // 2.2 standard
-uniform float uTempKelvin;   // 2000..10000
-uniform vec3 uRgbGain;       // 0..1
+uniform float uBrightness;
+uniform float uContrast;
+uniform float uSaturation;
+uniform float uGamma;
+uniform float uTempKelvin;
+uniform vec3 uRgbGain;
 uniform float uHueRad;
 
 uniform vec4 uCrop;          // top, bottom, left, right (0..0.45)
@@ -70,18 +69,14 @@ vec3 rgb2hueRotate(vec3 c, float angle) {
 vec3 kelvinGain(float k) {
   float t = clamp((k - 6500.0) / 3500.0, -1.0, 1.0);
   if (t < 0.0) {
-    // Warm (<6500K)
     float w = -t;
     return vec3(1.0 + 0.18 * w, 1.0 - 0.04 * w, 1.0 - 0.28 * w);
   } else {
-    // Cool (>6500K)
     return vec3(1.0 - 0.22 * t, 1.0 - 0.04 * t, 1.0 + 0.22 * t);
   }
 }
 
 void main() {
-  // vUv: (0,0) bottom-left, (1,1) top-right
-  // Crop check (top = 1 - vUv.y, bottom = vUv.y, left = vUv.x, right = 1 - vUv.x)
   float dTop = 1.0 - vUv.y;
   float dBot = vUv.y;
   float dLeft = vUv.x;
@@ -91,13 +86,11 @@ void main() {
     discard;
   }
 
-  // Aspect ratio scaling
   vec2 uv = vUv;
   float srcAspect = max(0.001, uSrcSize.x / max(1.0, uSrcSize.y));
   float dstAspect = max(0.001, uDstSize.x / max(1.0, uDstSize.y));
 
   if (uScaleMode == 0) {
-    // Fit (letterbox/pillarbox with transparent bars)
     if (srcAspect > dstAspect) {
       float scale = srcAspect / dstAspect;
       uv.y = (uv.y - 0.5) * scale + 0.5;
@@ -107,7 +100,6 @@ void main() {
     }
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) discard;
   } else if (uScaleMode == 1) {
-    // Fill (aspect crop)
     if (srcAspect > dstAspect) {
       float scale = dstAspect / srcAspect;
       uv.x = (uv.x - 0.5) * scale + 0.5;
@@ -119,7 +111,6 @@ void main() {
 
   vec4 col = texture(uTex, uv);
 
-  // Color grading
   vec3 c = col.rgb;
   c *= uBrightness;
   c = (c - 0.5) * uContrast + 0.5;
@@ -134,21 +125,17 @@ void main() {
 
   float alpha = col.a;
 
-  // Real GPU Keying (Chroma / Luma)
   if (uKeyEnabled != 0) {
     float soft = max(0.002, uKeySoft);
     if (uKeyMode == 0) {
       float dist = distance(col.rgb, uKeyColor);
-      float mask = smoothstep(uKeyTol, uKeyTol + soft, dist);
-      alpha *= mask;
+      alpha *= smoothstep(uKeyTol, uKeyTol + soft, dist);
     } else {
       float l = dot(col.rgb, vec3(0.2126, 0.7152, 0.0722));
-      float mask = smoothstep(uKeyTol, uKeyTol + soft, l);
-      alpha *= mask;
+      alpha *= smoothstep(uKeyTol, uKeyTol + soft, l);
     }
   }
 
-  // 4-edge smooth feather inside crop region
   float fAlpha = 1.0;
   if (uFeather.x > 0.001) fAlpha *= smoothstep(uCrop.x, uCrop.x + uFeather.x, dTop);
   if (uFeather.y > 0.001) fAlpha *= smoothstep(uCrop.y, uCrop.y + uFeather.y, dBot);
@@ -159,6 +146,31 @@ void main() {
   c *= uMasterBright;
 
   FragColor = vec4(c, clamp(alpha, 0.0, 1.0));
+}
+)GLSL";
+
+static constexpr const char* kFadeVertSrc = R"GLSL(
+#version 330 core
+layout(location = 0) in vec2 aPos;
+layout(location = 1) in vec2 aUv;
+out vec2 vUv;
+void main() {
+  gl_Position = vec4(aPos, 0.0, 1.0);
+  vUv = aUv;
+}
+)GLSL";
+
+static constexpr const char* kFadeFragSrc = R"GLSL(
+#version 330 core
+in vec2 vUv;
+out vec4 FragColor;
+uniform sampler2D uFromTex;
+uniform sampler2D uToTex;
+uniform float uMix;
+void main() {
+  vec4 a = texture(uFromTex, vUv);
+  vec4 b = texture(uToTex, vUv);
+  FragColor = mix(a, b, clamp(uMix, 0.0, 1.0));
 }
 )GLSL";
 
@@ -178,6 +190,25 @@ static GLuint compileShader(GLenum type, const char* src) {
   return s;
 }
 
+static GLuint linkProgram(const char* vsrc, const char* fsrc) {
+  GLuint vs = compileShader(GL_VERTEX_SHADER, vsrc);
+  GLuint fs = compileShader(GL_FRAGMENT_SHADER, fsrc);
+  if (!vs || !fs) return 0;
+  GLuint p = gl::glCreateProgram();
+  gl::glAttachShader(p, vs);
+  gl::glAttachShader(p, fs);
+  gl::glLinkProgram(p);
+  gl::glDeleteShader(vs);
+  gl::glDeleteShader(fs);
+  GLint ok = 0;
+  gl::glGetProgramiv(p, GL_LINK_STATUS, &ok);
+  if (!ok) {
+    gl::glDeleteProgram(p);
+    return 0;
+  }
+  return p;
+}
+
 StageCompositor::~StageCompositor() {
   destroy();
 }
@@ -193,12 +224,19 @@ bool StageCompositor::init(int stageW, int stageH) {
 
 void StageCompositor::destroy() {
   if (program_) { gl::glDeleteProgram(program_); program_ = 0; }
+  if (fadeProgram_) { gl::glDeleteProgram(fadeProgram_); fadeProgram_ = 0; }
   if (vao_) { gl::glDeleteVertexArrays(1, &vao_); vao_ = 0; }
   if (vbo_) { gl::glDeleteBuffers(1, &vbo_); vbo_ = 0; }
-  if (stageFbo_) { gl::glDeleteFramebuffers(1, &stageFbo_); stageFbo_ = 0; }
-  if (stageTex_) { glDeleteTextures(1, &stageTex_); stageTex_ = 0; }
-  if (holdFbo_) { gl::glDeleteFramebuffers(1, &holdFbo_); holdFbo_ = 0; }
-  if (holdTex_) { glDeleteTextures(1, &holdTex_); holdTex_ = 0; }
+  if (fsVao_) { gl::glDeleteVertexArrays(1, &fsVao_); fsVao_ = 0; }
+  if (fsVbo_) { gl::glDeleteBuffers(1, &fsVbo_); fsVbo_ = 0; }
+  auto delTarget = [](GLuint& fbo, GLuint& tex) {
+    if (fbo) { gl::glDeleteFramebuffers(1, &fbo); fbo = 0; }
+    if (tex) { glDeleteTextures(1, &tex); tex = 0; }
+  };
+  delTarget(stageFbo_, stageTex_);
+  delTarget(holdFbo_, holdTex_);
+  delTarget(fadeFromFbo_, fadeFromTex_);
+  delTarget(presentFbo_, presentTex_);
 }
 
 void StageCompositor::resize(int stageW, int stageH) {
@@ -209,44 +247,43 @@ void StageCompositor::resize(int stageW, int stageH) {
 }
 
 bool StageCompositor::createShaders() {
-  GLuint vs = compileShader(GL_VERTEX_SHADER, kLayerVertSrc);
-  GLuint fs = compileShader(GL_FRAGMENT_SHADER, kLayerFragSrc);
-  if (!vs || !fs) return false;
-  program_ = gl::glCreateProgram();
-  gl::glAttachShader(program_, vs);
-  gl::glAttachShader(program_, fs);
-  gl::glLinkProgram(program_);
-  gl::glDeleteShader(vs);
-  gl::glDeleteShader(fs);
-  GLint ok = 0;
-  gl::glGetProgramiv(program_, GL_LINK_STATUS, &ok);
-  if (!ok) {
-    char log[1024];
-    gl::glGetProgramInfoLog(program_, sizeof(log), nullptr, log);
-    std::fprintf(stderr, "[SVP Link Error] %s\n", log);
-    gl::glDeleteProgram(program_);
-    program_ = 0;
-    return false;
-  }
-  return true;
+  program_ = linkProgram(kLayerVertSrc, kLayerFragSrc);
+  fadeProgram_ = linkProgram(kFadeVertSrc, kFadeFragSrc);
+  return program_ != 0 && fadeProgram_ != 0;
 }
 
 void StageCompositor::createQuad() {
-  // Center-origin quad (-0.5..+0.5) with Y-down stage pos and Y-up OpenGL UV
   const float verts[] = {
-    // pos.x, pos.y (Y-down in stage space), uv.x, uv.y (Y-up in OpenGL tex)
-    -0.5f, -0.5f, 0.0f, 1.0f, // top-left
-     0.5f, -0.5f, 1.0f, 1.0f, // top-right
-     0.5f,  0.5f, 1.0f, 0.0f, // bottom-right
-    -0.5f, -0.5f, 0.0f, 1.0f, // top-left
-     0.5f,  0.5f, 1.0f, 0.0f, // bottom-right
-    -0.5f,  0.5f, 0.0f, 0.0f, // bottom-left
+    -0.5f, -0.5f, 0.0f, 1.0f,
+     0.5f, -0.5f, 1.0f, 1.0f,
+     0.5f,  0.5f, 1.0f, 0.0f,
+    -0.5f, -0.5f, 0.0f, 1.0f,
+     0.5f,  0.5f, 1.0f, 0.0f,
+    -0.5f,  0.5f, 0.0f, 0.0f,
   };
   gl::glGenVertexArrays(1, &vao_);
   gl::glGenBuffers(1, &vbo_);
   gl::glBindVertexArray(vao_);
   gl::glBindBuffer(GL_ARRAY_BUFFER, vbo_);
   gl::glBufferData(GL_ARRAY_BUFFER, sizeof(verts), verts, GL_STATIC_DRAW);
+  gl::glEnableVertexAttribArray(0);
+  gl::glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<void*>(0));
+  gl::glEnableVertexAttribArray(1);
+  gl::glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<void*>(2 * sizeof(float)));
+
+  const float fsVerts[] = {
+    -1.0f,  1.0f, 0.0f, 1.0f,
+     1.0f,  1.0f, 1.0f, 1.0f,
+     1.0f, -1.0f, 1.0f, 0.0f,
+    -1.0f,  1.0f, 0.0f, 1.0f,
+     1.0f, -1.0f, 1.0f, 0.0f,
+    -1.0f, -1.0f, 0.0f, 0.0f,
+  };
+  gl::glGenVertexArrays(1, &fsVao_);
+  gl::glGenBuffers(1, &fsVbo_);
+  gl::glBindVertexArray(fsVao_);
+  gl::glBindBuffer(GL_ARRAY_BUFFER, fsVbo_);
+  gl::glBufferData(GL_ARRAY_BUFFER, sizeof(fsVerts), fsVerts, GL_STATIC_DRAW);
   gl::glEnableVertexAttribArray(0);
   gl::glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<void*>(0));
   gl::glEnableVertexAttribArray(1);
@@ -276,11 +313,30 @@ void StageCompositor::ensureFbos(int w, int h) {
   };
   initTarget(stageFbo_, stageTex_);
   initTarget(holdFbo_, holdTex_);
+  initTarget(fadeFromFbo_, fadeFromTex_);
+  initTarget(presentFbo_, presentTex_);
+}
+
+void StageCompositor::beginCrossfade(float durationSec, float nowSec) {
+  if (durationSec <= 0.02f || !stageFbo_ || !fadeFromFbo_) {
+    fadeActive_ = false;
+    return;
+  }
+  GLuint srcFbo = fadeActive_ ? presentFbo_ : stageFbo_;
+  gl::glBindFramebuffer(GL_READ_FRAMEBUFFER, srcFbo);
+  gl::glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fadeFromFbo_);
+  gl::glBlitFramebuffer(0, 0, stageW_, stageH_, 0, 0, stageW_, stageH_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  fadeActive_ = true;
+  fadeStartSec_ = nowSec;
+  fadeDurationSec_ = durationSec;
 }
 
 void StageCompositor::renderStage(
-  const std::vector<std::unique_ptr<LayerPlayer>>& layers,
-  float masterBrightness
+  const std::vector<RenderLayerSlot>& slots,
+  PatternRenderer& patternRenderer,
+  float masterBrightness,
+  float timeSec
 ) {
   if (!program_ || !stageFbo_) return;
 
@@ -292,65 +348,104 @@ void StageCompositor::renderStage(
   glClear(GL_COLOR_BUFFER_BIT);
 
   glEnable(GL_BLEND);
-  gl::glUseProgram(program_);
-  gl::glBindVertexArray(vao_);
-  gl::glActiveTexture(GL_TEXTURE0);
-  gl::glUniform1i(gl::glGetUniformLocation(program_, "uTex"), 0);
-  gl::glUniform2f(gl::glGetUniformLocation(program_, "uStageSize"), static_cast<float>(stageW_), static_cast<float>(stageH_));
-  gl::glUniform1f(gl::glGetUniformLocation(program_, "uMasterBright"), std::clamp(masterBrightness / 100.0f, 0.0f, 1.0f));
 
-  // Render bottom-to-top so Layer 1 (index 0) is ALWAYS on top!
-  for (int idx = static_cast<int>(layers.size()) - 1; idx >= 0; --idx) {
-    const auto& layer = layers[idx];
-    if (!layer || !layer->params.visible || !layer->hasMedia() || !layer->hasValidFrame() || layer->textureId() == 0) {
-      continue;
-    }
-    const auto& p = layer->params;
+  for (int idx = static_cast<int>(slots.size()) - 1; idx >= 0; --idx) {
+    const auto& slot = slots[idx];
+    if (!slot.player || slot.player->params.isAudioOnly || !slot.player->params.visible) continue;
+    const auto& p = slot.player->params;
     if (p.opacity <= 0.01f) continue;
 
-    // Set GPU blend mode
-    gl::glBlendEquation(GL_FUNC_ADD);
-    switch (p.blendMode) {
-      case BlendMode::Add:
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE);
-        break;
-      case BlendMode::Multiply:
-        glBlendFunc(GL_DST_COLOR, GL_ONE_MINUS_SRC_ALPHA);
-        break;
-      case BlendMode::Screen:
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_COLOR);
-        break;
-      case BlendMode::Normal:
-      default:
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        break;
+    GLuint texId = 0;
+    int srcW = stageW_, srcH = stageH_;
+
+    if (slot.media && slot.media->kind == MediaKind::Pattern && slot.media->pattern != PatternKind::None) {
+      int pw = std::clamp(static_cast<int>(p.w), 64, 4096);
+      int ph = std::clamp(static_cast<int>(p.h), 64, 4096);
+      texId = patternRenderer.renderPattern(slot.media->pattern, slot.media->patternParams, pw, ph, timeSec);
+      srcW = pw;
+      srcH = ph;
+      // PatternRenderer switched FBO; re-bind stageFbo_
+      gl::glBindFramebuffer(GL_FRAMEBUFFER, stageFbo_);
+      glViewport(0, 0, stageW_, stageH_);
+      glEnable(GL_BLEND);
+    } else if (slot.player->hasMedia() && slot.player->hasValidFrame() && slot.player->textureId() != 0) {
+      texId = slot.player->textureId();
+      srcW = slot.player->texWidth();
+      srcH = slot.player->texHeight();
+    } else {
+      continue;
     }
 
-    glBindTexture(GL_TEXTURE_2D, layer->textureId());
+    const CellConfig* c = slot.cell;
+    ScaleMode sm = (c && c->scaleMode >= 0) ? static_cast<ScaleMode>(c->scaleMode) : p.scaleMode;
+    BlendMode bm = (c && c->blendMode >= 0) ? static_cast<BlendMode>(c->blendMode) : p.blendMode;
+
+    // Combine Layer & Cell color / crop / feather / keying
+    float bright = (p.brightness / 100.0f) * (c ? (c->color.brightness / 100.0f) : 1.0f);
+    float contr  = (p.contrast / 100.0f)   * (c ? (c->color.contrast / 100.0f) : 1.0f);
+    float satur  = (p.saturation / 100.0f) * (c ? (c->color.saturation / 100.0f) : 1.0f);
+    float gamma  = (c && std::abs(c->color.gamma - 2.2f) > 0.01f) ? c->color.gamma : p.gamma;
+    float tempK  = (c && std::abs(c->color.tempKelvin - 6500.0f) > 10.0f) ? c->color.tempKelvin : p.tempKelvin;
+    float hueDeg = p.hue + (c ? c->color.hue : 0.0f);
+    float rGain  = (p.rgb[0] / 255.0f) * (c ? (c->color.rgb[0] / 255.0f) : 1.0f);
+    float gGain  = (p.rgb[1] / 255.0f) * (c ? (c->color.rgb[1] / 255.0f) : 1.0f);
+    float bGain  = (p.rgb[2] / 255.0f) * (c ? (c->color.rgb[2] / 255.0f) : 1.0f);
+
+    float cropT = std::clamp((p.cropTop + (c ? c->crop.top : 0.0f)) / 100.0f, 0.0f, 0.48f);
+    float cropB = std::clamp((p.cropBottom + (c ? c->crop.bottom : 0.0f)) / 100.0f, 0.0f, 0.48f);
+    float cropL = std::clamp((p.cropLeft + (c ? c->crop.left : 0.0f)) / 100.0f, 0.0f, 0.48f);
+    float cropR = std::clamp((p.cropRight + (c ? c->crop.right : 0.0f)) / 100.0f, 0.0f, 0.48f);
+
+    float featT = std::clamp((p.featherTop + (c ? c->feather.top : 0.0f)) / 100.0f, 0.0f, 0.48f);
+    float featB = std::clamp((p.featherBottom + (c ? c->feather.bottom : 0.0f)) / 100.0f, 0.0f, 0.48f);
+    float featL = std::clamp((p.featherLeft + (c ? c->feather.left : 0.0f)) / 100.0f, 0.0f, 0.48f);
+    float featR = std::clamp((p.featherRight + (c ? c->feather.right : 0.0f)) / 100.0f, 0.0f, 0.48f);
+
+    bool keyOn = p.keyEnabled || (c && c->keying.enabled);
+    int keyMode = (c && c->keying.enabled) ? c->keying.mode : p.keyMode;
+    const float* keyCol = (c && c->keying.enabled) ? c->keying.color : p.keyColor;
+    float keyTol = (c && c->keying.enabled) ? c->keying.tolerance : p.keyTolerance;
+    float keySoft = (c && c->keying.enabled) ? c->keying.softness : p.keySoftness;
+
+    gl::glBlendEquation(GL_FUNC_ADD);
+    switch (bm) {
+      case BlendMode::Add:      glBlendFunc(GL_SRC_ALPHA, GL_ONE); break;
+      case BlendMode::Multiply: glBlendFunc(GL_DST_COLOR, GL_ONE_MINUS_SRC_ALPHA); break;
+      case BlendMode::Screen:   glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_COLOR); break;
+      default:                  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); break;
+    }
+
+    gl::glUseProgram(program_);
+    gl::glBindVertexArray(vao_);
+    gl::glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, texId);
+    gl::glUniform1i(gl::glGetUniformLocation(program_, "uTex"), 0);
+    gl::glUniform2f(gl::glGetUniformLocation(program_, "uStageSize"), static_cast<float>(stageW_), static_cast<float>(stageH_));
+    gl::glUniform1f(gl::glGetUniformLocation(program_, "uMasterBright"), std::clamp(masterBrightness / 100.0f, 0.0f, 1.0f));
     gl::glUniform2f(gl::glGetUniformLocation(program_, "uLayerCenter"), p.x + p.w * 0.5f, p.y + p.h * 0.5f);
     gl::glUniform2f(gl::glGetUniformLocation(program_, "uLayerSize"), p.w, p.h);
     gl::glUniform1f(gl::glGetUniformLocation(program_, "uRotationRad"), p.rotation * 3.1415926535f / 180.0f);
-    gl::glUniform2f(gl::glGetUniformLocation(program_, "uSrcSize"), static_cast<float>(layer->texWidth()), static_cast<float>(layer->texHeight()));
+    gl::glUniform2f(gl::glGetUniformLocation(program_, "uSrcSize"), static_cast<float>(srcW), static_cast<float>(srcH));
     gl::glUniform2f(gl::glGetUniformLocation(program_, "uDstSize"), std::max(1.0f, p.w), std::max(1.0f, p.h));
-    gl::glUniform1i(gl::glGetUniformLocation(program_, "uScaleMode"), static_cast<int>(p.scaleMode));
+    gl::glUniform1i(gl::glGetUniformLocation(program_, "uScaleMode"), static_cast<int>(sm));
 
     gl::glUniform1f(gl::glGetUniformLocation(program_, "uOpacity"), std::clamp(p.opacity / 100.0f, 0.0f, 1.0f));
-    gl::glUniform1f(gl::glGetUniformLocation(program_, "uBrightness"), p.brightness / 100.0f);
-    gl::glUniform1f(gl::glGetUniformLocation(program_, "uContrast"), p.contrast / 100.0f);
-    gl::glUniform1f(gl::glGetUniformLocation(program_, "uSaturation"), p.saturation / 100.0f);
-    gl::glUniform1f(gl::glGetUniformLocation(program_, "uGamma"), p.gamma);
-    gl::glUniform1f(gl::glGetUniformLocation(program_, "uTempKelvin"), p.tempKelvin);
-    gl::glUniform3f(gl::glGetUniformLocation(program_, "uRgbGain"), p.rgb[0] / 255.0f, p.rgb[1] / 255.0f, p.rgb[2] / 255.0f);
-    gl::glUniform1f(gl::glGetUniformLocation(program_, "uHueRad"), p.hue * 3.1415926535f / 180.0f);
+    gl::glUniform1f(gl::glGetUniformLocation(program_, "uBrightness"), bright);
+    gl::glUniform1f(gl::glGetUniformLocation(program_, "uContrast"), contr);
+    gl::glUniform1f(gl::glGetUniformLocation(program_, "uSaturation"), satur);
+    gl::glUniform1f(gl::glGetUniformLocation(program_, "uGamma"), gamma);
+    gl::glUniform1f(gl::glGetUniformLocation(program_, "uTempKelvin"), tempK);
+    gl::glUniform3f(gl::glGetUniformLocation(program_, "uRgbGain"), rGain, gGain, bGain);
+    gl::glUniform1f(gl::glGetUniformLocation(program_, "uHueRad"), hueDeg * 3.1415926535f / 180.0f);
 
-    gl::glUniform4f(gl::glGetUniformLocation(program_, "uCrop"), p.cropTop / 100.0f, p.cropBottom / 100.0f, p.cropLeft / 100.0f, p.cropRight / 100.0f);
-    gl::glUniform4f(gl::glGetUniformLocation(program_, "uFeather"), p.featherTop / 100.0f, p.featherBottom / 100.0f, p.featherLeft / 100.0f, p.featherRight / 100.0f);
+    gl::glUniform4f(gl::glGetUniformLocation(program_, "uCrop"), cropT, cropB, cropL, cropR);
+    gl::glUniform4f(gl::glGetUniformLocation(program_, "uFeather"), featT, featB, featL, featR);
 
-    gl::glUniform1i(gl::glGetUniformLocation(program_, "uKeyEnabled"), p.keyEnabled ? 1 : 0);
-    gl::glUniform1i(gl::glGetUniformLocation(program_, "uKeyMode"), p.keyMode);
-    gl::glUniform3f(gl::glGetUniformLocation(program_, "uKeyColor"), p.keyColor[0], p.keyColor[1], p.keyColor[2]);
-    gl::glUniform1f(gl::glGetUniformLocation(program_, "uKeyTol"), p.keyTolerance);
-    gl::glUniform1f(gl::glGetUniformLocation(program_, "uKeySoft"), p.keySoftness);
+    gl::glUniform1i(gl::glGetUniformLocation(program_, "uKeyEnabled"), keyOn ? 1 : 0);
+    gl::glUniform1i(gl::glGetUniformLocation(program_, "uKeyMode"), keyMode);
+    gl::glUniform3f(gl::glGetUniformLocation(program_, "uKeyColor"), keyCol[0], keyCol[1], keyCol[2]);
+    gl::glUniform1f(gl::glGetUniformLocation(program_, "uKeyTol"), keyTol);
+    gl::glUniform1f(gl::glGetUniformLocation(program_, "uKeySoft"), keySoft);
 
     glDrawArrays(GL_TRIANGLES, 0, 6);
   }
@@ -358,11 +453,38 @@ void StageCompositor::renderStage(
   gl::glBindVertexArray(0);
   gl::glUseProgram(0);
   gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+  // Smooth GPU Crossfade pass if active
+  if (fadeActive_) {
+    float p = (timeSec - fadeStartSec_) / std::max(0.01f, fadeDurationSec_);
+    if (p >= 1.0f) {
+      fadeActive_ = false;
+    } else {
+      gl::glBindFramebuffer(GL_FRAMEBUFFER, presentFbo_);
+      glViewport(0, 0, stageW_, stageH_);
+      glDisable(GL_BLEND);
+      gl::glUseProgram(fadeProgram_);
+      gl::glActiveTexture(GL_TEXTURE0);
+      glBindTexture(GL_TEXTURE_2D, fadeFromTex_);
+      gl::glUniform1i(gl::glGetUniformLocation(fadeProgram_, "uFromTex"), 0);
+      gl::glActiveTexture(GL_TEXTURE0 + 1);
+      glBindTexture(GL_TEXTURE_2D, stageTex_);
+      gl::glUniform1i(gl::glGetUniformLocation(fadeProgram_, "uToTex"), 1);
+      gl::glUniform1f(gl::glGetUniformLocation(fadeProgram_, "uMix"), std::clamp(p, 0.0f, 1.0f));
+      gl::glBindVertexArray(fsVao_);
+      glDrawArrays(GL_TRIANGLES, 0, 6);
+      gl::glBindVertexArray(0);
+      gl::glUseProgram(0);
+      gl::glActiveTexture(GL_TEXTURE0);
+      gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
+  }
 }
 
 void StageCompositor::captureHoldFrame() {
   if (!stageFbo_ || !holdFbo_) return;
-  gl::glBindFramebuffer(GL_READ_FRAMEBUFFER, stageFbo_);
+  GLuint srcFbo = fadeActive_ ? presentFbo_ : stageFbo_;
+  gl::glBindFramebuffer(GL_READ_FRAMEBUFFER, srcFbo);
   gl::glBindFramebuffer(GL_DRAW_FRAMEBUFFER, holdFbo_);
   gl::glBlitFramebuffer(0, 0, stageW_, stageH_, 0, 0, stageW_, stageH_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
   gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);

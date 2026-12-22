@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(SVP_Native_Core VERSION 3.0.0 LANGUAGES C CXX)
+project(StageVisualPlayer VERSION 3.0.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -29,6 +29,16 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(imgui)
 
+# 3. nlohmann/json v3.11.3 (header-only for .svp project persistence & mpv audio device list)
+set(JSON_BuildTests OFF CACHE INTERNAL "")
+FetchContent_Declare(
+  nlohmann_json
+  GIT_REPOSITORY https://github.com/nlohmann/json.git
+  GIT_TAG v3.11.3
+  GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(nlohmann_json)
+
 add_library(imgui_lib STATIC
   ${imgui_SOURCE_DIR}/imgui.cpp
   ${imgui_SOURCE_DIR}/imgui_draw.cpp
@@ -43,41 +53,48 @@ target_include_directories(imgui_lib PUBLIC
 )
 target_link_libraries(imgui_lib PUBLIC glfw)
 
-# 3. SVP Native Core Executable
+# 4. Stage Visual Player 3.0 Pure Native C++ Executable
 set(SVP_SOURCES
   src/main.cpp
   src/gl_loader.cpp
   src/mpv_bridge.cpp
   src/layer_player.cpp
+  src/test_patterns.cpp
   src/compositor.cpp
   src/output_manager.cpp
+  src/hardware_io.cpp
+  src/project_io.cpp
+  src/show_controller.cpp
+  src/ui_panels.cpp
   src/win_dialogs.cpp
 )
 
 if(WIN32)
-  add_executable(SVP_Native_Core WIN32 ${SVP_SOURCES})
+  list(APPEND SVP_SOURCES app.rc)
+  add_executable(StageVisualPlayer WIN32 ${SVP_SOURCES})
 else()
-  add_executable(SVP_Native_Core ${SVP_SOURCES})
+  add_executable(StageVisualPlayer ${SVP_SOURCES})
 endif()
 
-target_include_directories(SVP_Native_Core PRIVATE
+target_include_directories(StageVisualPlayer PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src
   ${CMAKE_CURRENT_SOURCE_DIR}/third_party
 )
 
 find_package(OpenGL REQUIRED)
 
-target_link_libraries(SVP_Native_Core PRIVATE
+target_link_libraries(StageVisualPlayer PRIVATE
   glfw
   imgui_lib
+  nlohmann_json::nlohmann_json
   OpenGL::GL
 )
 
 if(WIN32)
-  target_link_libraries(SVP_Native_Core PRIVATE comdlg32 ole32 shell32 dwmapi)
-  target_compile_definitions(SVP_Native_Core PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
+  target_link_libraries(StageVisualPlayer PRIVATE comdlg32 ole32 shell32 dwmapi winmm ws2_32)
+  target_compile_definitions(StageVisualPlayer PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
   if(MSVC)
-    target_compile_options(SVP_Native_Core PRIVATE /utf-8 /W3)
-    set_target_properties(SVP_Native_Core PROPERTIES LINK_FLAGS "/ENTRY:mainCRTStartup")
+    target_compile_options(StageVisualPlayer PRIVATE /utf-8 /W3)
+    set_target_properties(StageVisualPlayer PROPERTIES LINK_FLAGS "/ENTRY:mainCRTStartup")
   endif()
 endif()
