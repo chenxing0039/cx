@@ -44,6 +44,8 @@ public:
   GLuint holdTexture() const { return holdTex_; }
   int width() const { return stageW_; }
   int height() const { return stageH_; }
+  int logicalWidth() const { return logicalW_; }
+  int logicalHeight() const { return logicalH_; }
 
 private:
   bool createShaders();
@@ -52,6 +54,8 @@ private:
 
   int stageW_ = 1920;
   int stageH_ = 1080;
+  int logicalW_ = 3840;
+  int logicalH_ = 2160;
 
   GLuint stageFbo_ = 0;
   GLuint stageTex_ = 0;

@@ -227,6 +227,8 @@ function createMainWindow() {
       {
         label: '视图',
         submenu: [
+          { label: '显示/隐藏 时间码', click: () => sendAct('view.timecode') },
+          { type: 'separator' },
           { label: '显示/隐藏 属性面板', click: () => sendAct('view.inspector') },
           { label: '显示/隐藏 CueList Pro', click: () => sendAct('view.cuelist') },
           { label: '显示/隐藏 播放状态', click: () => sendAct('view.status') },

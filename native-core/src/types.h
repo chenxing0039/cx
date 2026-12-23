@@ -156,6 +156,7 @@ struct CellConfig {
   ColorGrade color;
   Edge4 crop;
   Edge4 feather;
+  bool featherAlpha = false;
   KeyingParams keying;
 };
 

@@ -414,3 +414,19 @@
   - [`AppConsole.tsx`](file:///home/antigravity/chenxing0039/cx/src/components/AppConsole.tsx)、[`OutputWindow.tsx`](file:///home/antigravity/chenxing0039/cx/src/components/OutputWindow.tsx) 与原生 C++ [`engine_main.cpp`](file:///home/antigravity/chenxing0039/cx/native-core/src/engine_main.cpp) 统一改用暂停感知计时器（仅在 `playing && !hold` 时推进，暂停即定格，停止即归零）。
 - **舞台预览区右侧音柱精简**：
   - 移除顶部跳动的 `-∞ dB` 数值与外侧 `0/-6/-12/-24/-48/-60` 刻度文字，改为固定宽高 `32px` 的极简双通道彩色音柱（仅保留内部 `L` / `R` 两条彩色电平柱随音频平滑起伏）。
+
+### 26.4 羽化 100% 裁切协同与透明融合 + 顶栏真实时间码模块 + 多窗口完全同步 + Windows 3/4 屏裁切根治（全三端同步打包）
+- **Windows 端 3/4 号屏幕（`x >= 3840`）画面缺失彻底根治**：
+  - 原因：此前 `AppConsole.tsx` 与原生 C++ [`StageCompositor`](file:///home/antigravity/chenxing0039/cx/native-core/src/compositor.cpp) 将舞台逻辑坐标写死为 `3840×2160`，导致横向排列的第 3、第 4 块屏幕（`x=3840`、`x=5760`）超出 FBO 范围被裁切。
+  - 修复：新增动态舞台坐标边界计算 `computeNativeStageSize`（按 1920×1080 块自动扩展至最大 `15360×8640`，GPU FBO 自动查询 `GL_MAX_TEXTURE_SIZE` 并自适应分配），`StageCompositor`、`OutputManager` 与舞台预览流全部对齐逻辑坐标，4 路屏幕同时正常渲染。
+- **4 窗口视频播放完全同步（macOS & Windows 双端）**：
+  - 原生 C++ [`engine_main.cpp`](file:///home/antigravity/chenxing0039/cx/native-core/src/engine_main.cpp) 与前端回退渲染器 [`stageRenderer.ts`](file:///home/antigravity/chenxing0039/cx/src/engine/stageRenderer.ts)（`syncMultiLayerPlayback`）均加入主时钟漂移校准：多图层同速播放时自动以首个就绪解码图层为主时钟，偏差 `60ms~350ms` 平滑微调速率追帧，超过阈值立即校准定位，消除个别窗口滞后。
+- **羽化升级（0–100% + 裁切后边缘羽化 + 边缘透明开关）**：
+  - 图层与单元格羽化范围扩展至 `0–100%`；当存在上下左右裁切时，羽化严格从**裁切后的实际画面边缘**向内渐变。
+  - 新增「边缘透明」选项开关（默认关闭=常规压黑羽化；开启后在 OpenGL Shader 与 2D Canvas 均启用真正 Alpha 透明羽化，与下层背景柔和融合）。
+- **真实可用顶栏内嵌时间码模块 + 倒计时高度与拖拽限位**：
+  - 倒计时卡片高度修正为 `40px` 并垂直居中于顶栏内部，彻底解决底部溢出。
+  - 取消弹窗式时间码，改为顶栏内嵌模块（默认隐藏，从「视图 → 时间码」开关），支持鼠标水平拖动与防碰撞限位（未显示时间码时倒计时可拖至 Master 前；显示时间码后倒计时限位至时间码前端，时间码限位至倒计时后端～Master 前端）。
+  - 升级 [`ltcGenerator.ts`](file:///home/antigravity/chenxing0039/cx/src/engine/ltcGenerator.ts) 为真实 SMPTE 双向引擎：支持 `23.976 / 24 / 25 / 29.97 DF / 29.97 NDF / 30` 国际标准帧率、指定声卡通道输出真实 LTC 曼彻斯特音频信号、Cue 属性绑定自定义起始时码随播放发码，以及真实音频线路输入 LTC 实时解码锁定触发。
+- **界面净化**：移除双端复制/粘贴时的文字提示 Toast 及多余小字说明。
+- **全三端同步打包**：恢复 `Windows x64 NSIS (.exe)`、`macOS Apple Silicon (M 芯片 .dmg)`、`macOS Intel x64 (10.13.6+ .dmg)` 三个版本同步构建。

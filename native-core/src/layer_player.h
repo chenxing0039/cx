@@ -56,6 +56,7 @@ struct LayerParams {
   // Crop & Feather (%)
   float cropTop = 0.0f, cropBottom = 0.0f, cropLeft = 0.0f, cropRight = 0.0f;
   float featherTop = 0.0f, featherBottom = 0.0f, featherLeft = 0.0f, featherRight = 0.0f;
+  bool featherAlpha = false;
 
   // GPU Keying
   bool keyEnabled = false;

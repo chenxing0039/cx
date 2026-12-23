@@ -442,6 +442,7 @@ int main() {
             if (jc.contains("color")) parseColorGrade(jc["color"], c.color);
             if (jc.contains("crop")) parseEdge4(jc["crop"], c.crop);
             if (jc.contains("feather")) parseEdge4(jc["feather"], c.feather);
+            c.featherAlpha = jc.value("featherAlpha", false);
             if (jc.contains("keying")) parseKeying(jc["keying"], c.keying);
             cellMap[it.key()] = c;
           }
@@ -485,6 +486,7 @@ int main() {
               Edge4 ef; parseEdge4(jl["feather"], ef);
               p.featherTop = ef.top; p.featherBottom = ef.bottom; p.featherLeft = ef.left; p.featherRight = ef.right;
             }
+            p.featherAlpha = jl.value("featherAlpha", false);
             if (jl.contains("keying")) {
               KeyingParams kp; parseKeying(jl["keying"], kp);
               p.keyEnabled = kp.enabled; p.keyMode = kp.mode;
@@ -638,6 +640,36 @@ int main() {
       renderSlots.push_back({ lp.get(), cell, media });
     }
 
+    // Multi-layer drift-correction sync so 4+ simultaneous video windows stay frame-locked!
+    static double lastSyncCheck = 0.0;
+    if (playState == "playing" && !hold && (now - lastSyncCheck) >= 0.35) {
+      lastSyncCheck = now;
+      double refTime = -1.0;
+      float refSpeed = 1.0f;
+      for (const auto& s : renderSlots) {
+        if (s.player && s.player->hasMedia() && s.player->hasValidFrame() && s.player->duration() > 1.0) {
+          refTime = s.player->currentTime();
+          refSpeed = s.cell ? s.cell->speed : 1.0f;
+          break;
+        }
+      }
+      if (refTime >= 0.2) {
+        for (auto& lp : layers) {
+          if (!lp || !lp->hasMedia() || !lp->hasValidFrame() || lp->duration() <= 1.0) continue;
+          const CellConfig* c = nullptr;
+          auto cit = cellMap.find(lp->params.id + "_" + activeCueId);
+          if (cit != cellMap.end()) c = &cit->second;
+          float sp = c ? c->speed : 1.0f;
+          if (std::abs(sp - refSpeed) > 0.01f) continue;
+          double target = std::fmod(refTime, lp->duration());
+          double drift = std::abs(lp->currentTime() - target);
+          if (drift > 0.12 && drift < (lp->duration() - 0.25)) {
+            lp->seekAbsolute(target);
+          }
+        }
+      }
+    }
+
     if (previewActive && previewPlayer->hasMedia()) {
       previewPlayer->syncAudioAndSpeed(0.0f, true);
       previewPlayer->updateAndRenderToFbo();
@@ -648,9 +680,9 @@ int main() {
     else if (playState == "stopped") patternTimeSec = 0.0;
     compositor.renderStage(renderSlots, patternRenderer, masterBrightness, static_cast<float>(patternTimeSec));
 
-    // 4. Present 4K uncompressed shared VRAM texture to ALL physical extended outputs (0ms sync, DwmFlush tear-free!)
+    // 4. Present uncompressed shared VRAM texture to ALL physical extended outputs (0ms sync, DwmFlush tear-free!)
     GLuint outTex = hold ? compositor.holdTexture() : compositor.liveTexture();
-    outputs.presentAll(hiddenWin, outTex, compositor.width(), compositor.height(), screens, blackout);
+    outputs.presentAll(hiddenWin, outTex, compositor.logicalWidth(), compositor.logicalHeight(), screens, blackout);
 
     // 5. Feed lightweight ~30fps GPU-downscaled preview frames to localhost MJPEG ONLY if UI is connected
     if (now - lastPreviewSubmit >= 0.033) {

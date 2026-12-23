@@ -51,8 +51,9 @@ uniform float uTempKelvin;
 uniform vec3 uRgbGain;
 uniform float uHueRad;
 
-uniform vec4 uCrop;          // top, bottom, left, right (0..0.45)
-uniform vec4 uFeather;       // top, bottom, left, right (0..0.45)
+uniform vec4 uCrop;          // top, bottom, left, right (0..0.48)
+uniform vec4 uFeather;       // top, bottom, left, right (0..1.0)
+uniform int uFeatherAlpha;   // 0=black edge feather (default), 1=transparent alpha edge feather
 
 uniform int uKeyEnabled;
 uniform int uKeyMode;        // 0=Chroma, 1=Luma
@@ -136,13 +137,21 @@ void main() {
     }
   }
 
-  float fAlpha = 1.0;
-  if (uFeather.x > 0.001) fAlpha *= smoothstep(uCrop.x, uCrop.x + uFeather.x, dTop);
-  if (uFeather.y > 0.001) fAlpha *= smoothstep(uCrop.y, uCrop.y + uFeather.y, dBot);
-  if (uFeather.z > 0.001) fAlpha *= smoothstep(uCrop.z, uCrop.z + uFeather.z, dLeft);
-  if (uFeather.w > 0.001) fAlpha *= smoothstep(uCrop.w, uCrop.w + uFeather.w, dRight);
+  // Feather from the cropped edge inward across the remaining visible span (0..100%)
+  float remH = max(0.001, 1.0 - uCrop.x - uCrop.y);
+  float remW = max(0.001, 1.0 - uCrop.z - uCrop.w);
+  float fFactor = 1.0;
+  if (uFeather.x > 0.001) fFactor *= smoothstep(uCrop.x, uCrop.x + uFeather.x * remH, dTop);
+  if (uFeather.y > 0.001) fFactor *= smoothstep(uCrop.y, uCrop.y + uFeather.y * remH, dBot);
+  if (uFeather.z > 0.001) fFactor *= smoothstep(uCrop.z, uCrop.z + uFeather.z * remW, dLeft);
+  if (uFeather.w > 0.001) fFactor *= smoothstep(uCrop.w, uCrop.w + uFeather.w * remW, dRight);
 
-  alpha *= fAlpha * uOpacity;
+  if (uFeatherAlpha != 0) {
+    alpha *= fFactor * uOpacity;
+  } else {
+    c *= fFactor;
+    alpha *= uOpacity;
+  }
   c *= uMasterBright;
 
   FragColor = vec4(c, clamp(alpha, 0.0, 1.0));
@@ -213,12 +222,26 @@ StageCompositor::~StageCompositor() {
   destroy();
 }
 
+static void computeSafeFboSize(int logW, int logH, int& outW, int& outH) {
+  GLint maxTex = 4096;
+  glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTex);
+  int capW = std::min(static_cast<int>(maxTex), 7680);
+  int capH = std::min(static_cast<int>(maxTex), 4320);
+  double sx = (logW > capW) ? (static_cast<double>(capW) / logW) : 1.0;
+  double sy = (logH > capH) ? (static_cast<double>(capH) / logH) : 1.0;
+  double s = std::min(sx, sy);
+  outW = std::clamp(static_cast<int>(std::round(logW * s)), 320, capW);
+  outH = std::clamp(static_cast<int>(std::round(logH * s)), 240, capH);
+}
+
 bool StageCompositor::init(int stageW, int stageH) {
-  stageW_ = std::clamp(stageW, 320, 4096);
-  stageH_ = std::clamp(stageH, 240, 4096);
+  logicalW_ = std::clamp(stageW, 320, 15360);
+  logicalH_ = std::clamp(stageH, 240, 8640);
   if (!createShaders()) return false;
   createQuad();
-  ensureFbos(stageW_, stageH_);
+  int fw = 1920, fh = 1080;
+  computeSafeFboSize(logicalW_, logicalH_, fw, fh);
+  ensureFbos(fw, fh);
   return true;
 }
 
@@ -240,10 +263,12 @@ void StageCompositor::destroy() {
 }
 
 void StageCompositor::resize(int stageW, int stageH) {
-  stageW = std::clamp(stageW, 320, 4096);
-  stageH = std::clamp(stageH, 240, 4096);
-  if (stageW == stageW_ && stageH == stageH_) return;
-  ensureFbos(stageW, stageH);
+  logicalW_ = std::clamp(stageW, 320, 15360);
+  logicalH_ = std::clamp(stageH, 240, 8640);
+  int fw = 1920, fh = 1080;
+  computeSafeFboSize(logicalW_, logicalH_, fw, fh);
+  if (fw == stageW_ && fh == stageH_) return;
+  ensureFbos(fw, fh);
 }
 
 bool StageCompositor::createShaders() {
@@ -396,10 +421,11 @@ void StageCompositor::renderStage(
     float cropL = std::clamp((p.cropLeft + (c ? c->crop.left : 0.0f)) / 100.0f, 0.0f, 0.48f);
     float cropR = std::clamp((p.cropRight + (c ? c->crop.right : 0.0f)) / 100.0f, 0.0f, 0.48f);
 
-    float featT = std::clamp((p.featherTop + (c ? c->feather.top : 0.0f)) / 100.0f, 0.0f, 0.48f);
-    float featB = std::clamp((p.featherBottom + (c ? c->feather.bottom : 0.0f)) / 100.0f, 0.0f, 0.48f);
-    float featL = std::clamp((p.featherLeft + (c ? c->feather.left : 0.0f)) / 100.0f, 0.0f, 0.48f);
-    float featR = std::clamp((p.featherRight + (c ? c->feather.right : 0.0f)) / 100.0f, 0.0f, 0.48f);
+    float featT = std::clamp((p.featherTop + (c ? c->feather.top : 0.0f)) / 100.0f, 0.0f, 1.0f);
+    float featB = std::clamp((p.featherBottom + (c ? c->feather.bottom : 0.0f)) / 100.0f, 0.0f, 1.0f);
+    float featL = std::clamp((p.featherLeft + (c ? c->feather.left : 0.0f)) / 100.0f, 0.0f, 1.0f);
+    float featR = std::clamp((p.featherRight + (c ? c->feather.right : 0.0f)) / 100.0f, 0.0f, 1.0f);
+    bool featAlpha = p.featherAlpha || (c && c->featherAlpha);
 
     bool keyOn = p.keyEnabled || (c && c->keying.enabled);
     int keyMode = (c && c->keying.enabled) ? c->keying.mode : p.keyMode;
@@ -420,7 +446,7 @@ void StageCompositor::renderStage(
     gl::glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, texId);
     gl::glUniform1i(gl::glGetUniformLocation(program_, "uTex"), 0);
-    gl::glUniform2f(gl::glGetUniformLocation(program_, "uStageSize"), static_cast<float>(stageW_), static_cast<float>(stageH_));
+    gl::glUniform2f(gl::glGetUniformLocation(program_, "uStageSize"), static_cast<float>(logicalW_), static_cast<float>(logicalH_));
     gl::glUniform1f(gl::glGetUniformLocation(program_, "uMasterBright"), std::clamp(masterBrightness / 100.0f, 0.0f, 1.0f));
     gl::glUniform2f(gl::glGetUniformLocation(program_, "uLayerCenter"), p.x + p.w * 0.5f, p.y + p.h * 0.5f);
     gl::glUniform2f(gl::glGetUniformLocation(program_, "uLayerSize"), p.w, p.h);
@@ -440,6 +466,7 @@ void StageCompositor::renderStage(
 
     gl::glUniform4f(gl::glGetUniformLocation(program_, "uCrop"), cropT, cropB, cropL, cropR);
     gl::glUniform4f(gl::glGetUniformLocation(program_, "uFeather"), featT, featB, featL, featR);
+    gl::glUniform1i(gl::glGetUniformLocation(program_, "uFeatherAlpha"), featAlpha ? 1 : 0);
 
     gl::glUniform1i(gl::glGetUniformLocation(program_, "uKeyEnabled"), keyOn ? 1 : 0);
     gl::glUniform1i(gl::glGetUniformLocation(program_, "uKeyMode"), keyMode);

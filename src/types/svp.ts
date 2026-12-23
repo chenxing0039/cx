@@ -110,6 +110,9 @@ export interface ScreenConfig {
   color: ColorAdjust;
 }
 
+export type TimecodeFpsMode = '23.976' | '24' | '25' | '29.97df' | '29.97ndf' | '30';
+export type TimecodeWorkMode = 'cue_tx' | 'gen_tx' | 'rx';
+
 export interface LayerConfig {
   id: string;
   name: string;
@@ -133,6 +136,7 @@ export interface LayerConfig {
   lockAspect: boolean;
   lockedRatio: number;
   feather: EdgeValues;
+  featherAlpha?: boolean;
   keying: KeyingSettings;
   elapsed: number;
 }
@@ -151,6 +155,8 @@ export interface CueConfig {
   section: string;
   tc: string;
   ltcEnabled: boolean;
+  ltcTxEnabled?: boolean;
+  ltcTxStart?: string;
   tcLossAction?: 'continue' | 'pause';
   fadeIn: number;
   fadeOut: number;
@@ -184,6 +190,7 @@ export interface CellConfig {
   color: ColorAdjust;
   crop: EdgeValues;
   feather: EdgeValues;
+  featherAlpha?: boolean;
   keying: KeyingSettings;
 }
 
