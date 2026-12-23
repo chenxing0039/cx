@@ -374,10 +374,14 @@ void OutputManager::presentAll(
       gl::glBindVertexArray(it->vao);
       glDrawArrays(GL_TRIANGLES, 0, 6);
       gl::glBindVertexArray(0);
+      glBindTexture(GL_TEXTURE_2D, 0);
       gl::glUseProgram(0);
     }
 
     glfwSwapBuffers(it->window);
+#ifdef __APPLE__
+    glFlush();
+#endif
     ++it;
   }
 

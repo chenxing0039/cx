@@ -248,6 +248,7 @@ int main() {
   std::map<std::string, MediaItem> mediaMap;
   std::map<std::string, CellConfig> cellMap;
   std::string activeCueId;
+  std::string activeCueEndAction = "hold";
   std::string playState = "stopped"; // "playing" | "paused" | "stopped"
   bool outputsEnabled = false;
   bool hold = false;
@@ -495,6 +496,9 @@ int main() {
           layers = std::move(ordered);
         }
 
+        if (cmd.contains("activeCueEndAction") && cmd["activeCueEndAction"].is_string()) {
+          activeCueEndAction = cmd["activeCueEndAction"];
+        }
         // Hot-replace active cue media if user dropped a new media file onto an active cell while playing!
         if (cmd.contains("activeCueId") && cmd["activeCueId"].is_string()) {
           std::string cid = cmd["activeCueId"];
@@ -606,7 +610,8 @@ int main() {
           if (mit != mediaMap.end()) media = &mit->second;
         }
       }
-      bool isLoop = cell ? (cell->playMode == PlayEndAction::Loop) : true;
+      bool cueOverridesLoop = (activeCueEndAction == "next" || activeCueEndAction == "jump" || activeCueEndAction == "black");
+      bool isLoop = cell ? (cell->playMode == PlayEndAction::Loop && !cueOverridesLoop) : (activeCueEndAction == "loop");
       lp->syncAudioAndSpeed(
         masterVolume,
         cell ? cell->muted : false,
@@ -616,10 +621,11 @@ int main() {
       );
       lp->updateAndRenderToFbo();
 
-      // Detect real EOF / trimOut for non-looping cells and notify UI once so next_cue / jump_cue / stop_end fire!
+      // Detect real EOF / trimOut / end-of-duration for non-looping cells & Cues so next_cue / jump_cue / stop_end fire!
       if (playState == "playing" && !isLoop && lp->hasMedia() && !lp->eofReported) {
         bool hitTrimOut = (cell && cell->trimOut > 0.1 && lp->currentTime() >= cell->trimOut);
-        if (lp->isEofReached() || hitTrimOut) {
+        bool nearEnd = (lp->duration() > 0.5 && lp->currentTime() >= lp->duration() - 0.12);
+        if (lp->isEofReached() || hitTrimOut || nearEnd) {
           lp->eofReported = true;
           emitJson({
             {"type", "cell_eof"},

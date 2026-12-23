@@ -390,3 +390,10 @@
   - 移除右侧实时视频预监（PVW）与 `preview.mjpeg` 流，降低笔记本 GPU/内存占用；
   - 移除实时色键/亮度抠像模块（保留裁剪、羽化与色彩调整）；
   - 输出屏幕上限锁定 2 路 4K，视频图层软上限 8 层、音频图层软上限 2 层。
+
+### 26.1 macOS 实测 5 项核心问题修复记录（2026-12-23）
+1. **macOS 主窗口可自由缩放**：`electron/main.ts` 按主屏 `workAreaSize` 自动适配初始尺寸（`minWidth: 960, minHeight: 600`），显式启用 `resizable: true, maximizable: true, minimizable: true, fullscreenable: true` 与 `trafficLightPosition`。
+2. **Layer 眼睛隐藏开关不停止/不重置播放**：移除 `AppConsole.tsx` 播放循环中 `!l.visible` 提前跳过导致暂停回零的逻辑；隐藏图层时底层继续实时播放，重新打开眼睛无缝回到当前进度继续显示。
+3. **macOS 扩展输出防黑屏 + `libmpv.2.dylib` 强制自检**：`scripts/bundle_mac_engine.py` 为所有内置 `.dylib` 写入 `@loader_path` rpath 并在 CI 构建期直接执行 `dlopen(libmpv.2.dylib)` 自检验证；`output_manager.cpp` 在 macOS `glfwSwapBuffers` 后清理纹理绑定并调用 `glFlush()`。
+4. **Cue 结束行为（下一个 Cue / 跳转指定 Cue / 停止黑场）100% 生效**：`sync_scene` 下发 `activeCueEndAction`，`engine_main.cpp` 在 Cue 结束行为为 `next`/`jump`/`black` 时自动解除单元格默认循环并结合 `eof-reached` 与时长终点精准上报 `cell_eof`（同步兼容回退模式）。
+5. **Run Show Layer 表头压缩与去冗余**：左侧固定图层栏宽度从 `174px` 压缩至 `122px`，移除末尾 `100%` 文本，三个功能图标（锁/眼睛/声音）紧凑均匀分布。

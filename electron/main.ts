@@ -154,16 +154,24 @@ function getRendererUrl(hash = ''): string {
 
 function createMainWindow() {
   const isMac = process.platform === 'darwin';
+  const wa = screen.getPrimaryDisplay().workAreaSize;
+  const initW = Math.min(1440, Math.max(960, wa.width - 40));
+  const initH = Math.min(900, Math.max(600, wa.height - 40));
   mainWindow = new BrowserWindow({
-    width: 1480,
-    height: 920,
-    minWidth: 1120,
-    minHeight: 700,
+    width: initW,
+    height: initH,
+    minWidth: 960,
+    minHeight: 600,
+    resizable: true,
+    maximizable: true,
+    minimizable: true,
+    fullscreenable: true,
     backgroundColor: '#0a0a0c',
     title: 'Stage Visual Player',
     icon: path.join(__dirname, '..', 'assets', 'icon.png'),
     frame: isMac,
     titleBarStyle: isMac ? 'hiddenInset' : 'hidden',
+    trafficLightPosition: isMac ? { x: 12, y: 12 } : undefined,
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),

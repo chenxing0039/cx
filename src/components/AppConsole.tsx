@@ -559,6 +559,7 @@ export const AppConsole: React.FC = () => {
       masterBrightness: st.masterBrightness,
       masterVolume: st.masterVolume,
       activeCueId: activeCue?.id || '',
+      activeCueEndAction: activeCue?.endAction || 'hold',
       screens: st.screens.map((s) => {
         const monIdx = dispList.findIndex((d) => d.id === s.displayId);
         return {
@@ -601,7 +602,7 @@ export const AppConsole: React.FC = () => {
   useEffect(() => {
     if (nativePort <= 0) return;
     sendNativeSceneSync();
-  }, [nativePort, screens, layers, cells, allMedia, activeCueIdx, masterBrightness, masterVolume, displays]);
+  }, [nativePort, screens, layers, cells, cues, allMedia, activeCueIdx, masterBrightness, masterVolume, displays]);
 
   useEffect(() => {
     if (nativePort <= 0) return;
@@ -1349,19 +1350,27 @@ export const AppConsole: React.FC = () => {
       if (st.playState === 'playing' && activeCue) {
         let maxRealTime = -1;
         let maxRealDur = 0;
+        let hitFallbackEof = false;
         st.layers.forEach((l) => {
           if (l.kind === 'label') return;
-          if (!l.visible && l.kind !== 'audio') return;
           const cell = st.cells[`${l.id}_${activeCue.id}`];
           const media = cell ? st.allMedia.find((m) => m.id === cell.mediaId) || null : null;
           if (media?.mediaUrl) {
             activeUrls.add(media.mediaUrl);
+            // If hidden via Eye icon in fallback mode, keep decoding silently in background so re-showing never restarts!
+            if (nativePortRef.current <= 0 && !l.visible && l.kind === 'video') {
+              getMediaElement(media, true, true, 0, cell?.speed ?? 1, false);
+            }
             const nInfo = nativePortRef.current > 0 ? nativeTelemetryRef.current.layers[l.id] : null;
             const info = nInfo && nInfo.hasMedia ? { currentTime: nInfo.t, duration: nInfo.d } : getMediaPlaybackInfo(media.mediaUrl);
             if (info) {
               l.elapsed = info.currentTime;
               if (info.currentTime > maxRealTime) maxRealTime = info.currentTime;
               if (info.duration > maxRealDur) maxRealDur = info.duration;
+              if (nativePortRef.current <= 0 && info.duration > 0.5 && info.currentTime >= info.duration - 0.15) {
+                const cueOverrides = activeCue.endAction === 'next' || activeCue.endAction === 'jump' || activeCue.endAction === 'black';
+                if (cueOverrides || (cell && cell.playMode !== 'loop')) hitFallbackEof = true;
+              }
             } else {
               l.elapsed = Math.min(activeCue.duration, l.elapsed + dt);
             }
@@ -1391,6 +1400,16 @@ export const AppConsole: React.FC = () => {
             }
           }
           syncActiveMediaUrls(activeUrls, !inFade);
+          if (hitFallbackEof) {
+            if (activeCue.endAction === 'next') {
+              triggerCue((st.activeCueIdx + 1) % st.cues.length);
+            } else if (activeCue.endAction === 'jump' && activeCue.jumpTargetCueId) {
+              const tIdx = st.cues.findIndex((c) => c.id === activeCue.jumpTargetCueId);
+              if (tIdx >= 0) triggerCue(tIdx);
+            } else if (activeCue.endAction === 'black') {
+              stopCue(st.activeCueIdx);
+            }
+          }
         }
         if (maxRealDur > 0) activeCue.duration = Math.round(maxRealDur);
         if (maxRealTime >= 0) {
@@ -2674,9 +2693,9 @@ export const AppConsole: React.FC = () => {
                 <table className="border-separate border-spacing-1.5">
                   <thead>
                     <tr>
-                      <th className="w-[174px] min-w-[174px] max-w-[174px] border rounded p-2 text-left align-top ma3-sticky-col" style={{ background: 'var(--runshow-sticky)', borderColor: 'var(--runshow-cell-border)' }}>
-                        <div className="text-[12px] font-bold" style={{ color: 'var(--text-secondary)' }}>Layer / Cue</div>
-                        <div className="flex items-center gap-1.5 mt-2">
+                      <th className="w-[122px] min-w-[122px] max-w-[122px] border rounded p-2 text-left align-top ma3-sticky-col" style={{ background: 'var(--runshow-sticky)', borderColor: 'var(--runshow-cell-border)' }}>
+                        <div className="text-[11.5px] font-bold" style={{ color: 'var(--text-secondary)' }}>Layer / Cue</div>
+                        <div className="flex items-center gap-1 mt-2">
                           <button onClick={() => triggerCue(activeCueIdx)} className="cue-act-btn flex-1 text-sky-400">{playState === 'playing' ? '⏸' : '▶'}</button>
                           <button onClick={() => stopCue(activeCueIdx)} className="cue-act-btn flex-1 text-rose-400">■</button>
                           <button onClick={() => resetCue(activeCueIdx)} className="cue-act-btn flex-1 text-amber-400">↺</button>
@@ -2773,7 +2792,7 @@ export const AppConsole: React.FC = () => {
                                   setInspectorTarget('layer');
                                 }
                               }}
-                              className={`w-[174px] min-w-[174px] max-w-[174px] border rounded px-2.5 py-2 cursor-pointer ma3-sticky-col ${isLabel ? 'h-[48px]' : 'h-[64px]'}`}
+                              className={`w-[122px] min-w-[122px] max-w-[122px] border rounded px-2 py-2 cursor-pointer ma3-sticky-col ${isLabel ? 'h-[48px]' : 'h-[64px]'}`}
                               style={{
                                 background: isSelL
                                   ? 'linear-gradient(90deg, rgba(56,152,236,0.22), var(--runshow-sticky) 85%)'
@@ -2782,19 +2801,18 @@ export const AppConsole: React.FC = () => {
                                     : 'var(--runshow-sticky)',
                                 borderColor: isSelL ? 'var(--accent)' : isLabel ? 'rgba(234,179,8,0.48)' : 'var(--runshow-cell-border)'
                               }}>
-                              <div className="flex items-center justify-between gap-1.5">
-                                <div className="flex items-center gap-2 min-w-0">
-                                  <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: isLabel ? '#facc15' : l.color }} />
-                                  <span className="text-[13.5px] font-bold truncate" style={{ color: 'var(--text-primary)' }}>{l.name}</span>
+                              <div className="flex items-center justify-between gap-1">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="w-2 h-2 rounded-full shrink-0" style={{ background: isLabel ? '#facc15' : l.color }} />
+                                  <span className="text-[13px] font-bold truncate" style={{ color: 'var(--text-primary)' }}>{l.name}</span>
                                 </div>
-                                {isLabel && <span className="text-[9.5px] font-bold px-1.5 py-0.5 rounded shrink-0" style={{ background: 'rgba(234,179,8,0.18)', color: '#facc15' }}>标签</span>}
+                                {isLabel && <span className="text-[9px] font-bold px-1 py-0.5 rounded shrink-0" style={{ background: 'rgba(234,179,8,0.18)', color: '#facc15' }}>标签</span>}
                               </div>
                               {!isLabel && (
-                                <div className="flex items-center gap-3 mt-1.5 text-[13px]" onClick={(e) => e.stopPropagation()}>
+                                <div className="flex items-center justify-between mt-1.5 px-0.5 text-[13px]" onClick={(e) => e.stopPropagation()}>
                                   <button title={l.locked ? '已锁定（不可编辑/拖动）' : '已解锁（可编辑/拖动）'} onClick={() => setLayers((p) => p.map((x, i) => (i === lIdx ? { ...x, locked: !x.locked } : x)))} style={{ color: l.locked ? 'var(--warn)' : 'var(--text-muted)' }}>{l.locked ? '🔒' : '🔓'}</button>
                                   {!isAudio && <button title={l.visible ? '内容显示中（点击仅隐藏内容）' : '内容已隐藏'} onClick={() => setLayers((p) => p.map((x, i) => (i === lIdx ? { ...x, visible: !x.visible } : x)))} style={{ color: l.visible ? 'var(--accent)' : 'var(--text-muted)', opacity: l.visible ? 1 : 0.45 }}>👁</button>}
                                   <button title={l.muted ? '已静音（画面保留）' : '声音开启'} onClick={() => setLayers((p) => p.map((x, i) => (i === lIdx ? { ...x, muted: !x.muted } : x)))} style={{ color: l.muted ? 'var(--danger)' : 'var(--text-secondary)' }}>{l.muted ? '🔇' : '🔊'}</button>
-                                  <span className="ml-auto mono text-[10.5px]" style={{ color: 'var(--text-secondary)' }}>{isAudio ? `${l.volume}%` : `${l.opacity}%`}</span>
                                 </div>
                               )}
                             </td>
