@@ -397,3 +397,8 @@
 3. **macOS 扩展输出防黑屏 + `libmpv.2.dylib` 强制自检**：`scripts/bundle_mac_engine.py` 为所有内置 `.dylib` 写入 `@loader_path` rpath 并在 CI 构建期直接执行 `dlopen(libmpv.2.dylib)` 自检验证；`output_manager.cpp` 在 macOS `glfwSwapBuffers` 后清理纹理绑定并调用 `glFlush()`。
 4. **Cue 结束行为（下一个 Cue / 跳转指定 Cue / 停止黑场）100% 生效**：`sync_scene` 下发 `activeCueEndAction`，`engine_main.cpp` 在 Cue 结束行为为 `next`/`jump`/`black` 时自动解除单元格默认循环并结合 `eof-reached` 与时长终点精准上报 `cell_eof`（同步兼容回退模式）。
 5. **Run Show Layer 表头压缩与去冗余**：左侧固定图层栏宽度从 `174px` 压缩至 `122px`，移除末尾 `100%` 文本，三个功能图标（锁/眼睛/声音）紧凑均匀分布。
+
+### 26.2 macOS 菜单栏统一、四边独立羽化与顶部小预览满屏修复（2026-12-23）
+1. **macOS 原生系统菜单栏统一**：`electron/main.ts` 在 macOS 上通过 `Menu.buildFromTemplate` + `Menu.setApplicationMenu` 将「文件 / 编辑 / 视图 / 舞台 / 播放 / 时间码 / 输出 / 帮助」全部原生注册到苹果系统顶部菜单栏，通过 `svp:menu-action` IPC 触发前端真实功能；窗口内移除重复菜单栏，精简为 `54px` 单行顶栏，且不显示 `macOS · 2×4K` 徽标文字。
+2. **修复四边独立羽化**：`src/engine/stageRenderer.ts` 移除旧的圆形径向渐变 `createRadialGradient`，改用上 / 下 / 左 / 右四边独立线性渐变羽化，与原生 C++ GPU 着色器保持 100% 一致。
+3. **修复顶部倒计时小预览框满屏显示**：`miniThumbRef` 改为按当前聚焦图层（选中单元格或最上层播放图层）的 `(x, y, w, h)` 精准裁切并铺满整个小预览框，不再缩在左上角。

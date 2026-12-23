@@ -265,6 +265,7 @@ export interface SvpApiBridge {
     audioCodec?: string;
     audioBitrateKbps?: number;
   }>;
+  onMenuAction?: (cb: (action: string) => void) => () => void;
 }
 
 declare global {

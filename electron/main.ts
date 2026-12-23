@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, screen, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, screen, shell } from 'electron';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as dgram from 'dgram';
@@ -181,7 +181,109 @@ function createMainWindow() {
     }
   });
 
-  mainWindow.setMenu(null);
+  if (isMac) {
+    const sendAct = (act: string) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('svp:menu-action', act);
+      }
+    };
+    const macMenu = Menu.buildFromTemplate([
+      {
+        label: 'Stage Visual Player',
+        submenu: [
+          { label: '关于 Stage Visual Player', click: () => sendAct('help.about') },
+          { type: 'separator' },
+          { label: '偏好设置…', accelerator: 'CmdOrCtrl+,', click: () => sendAct('help.prefs') },
+          { type: 'separator' },
+          { role: 'hide', label: '隐藏 Stage Visual Player' },
+          { role: 'hideOthers', label: '隐藏其他' },
+          { role: 'unhide', label: '全部显示' },
+          { type: 'separator' },
+          { label: '退出 Stage Visual Player', accelerator: 'CmdOrCtrl+Q', click: () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close(); } }
+        ]
+      },
+      {
+        label: '文件',
+        submenu: [
+          { label: '新建工程', accelerator: 'CmdOrCtrl+N', click: () => sendAct('file.new') },
+          { label: '打开工程…', accelerator: 'CmdOrCtrl+O', click: () => sendAct('file.open') },
+          { label: '保存工程', accelerator: 'CmdOrCtrl+S', click: () => sendAct('file.save') },
+          { label: '导出工程 (.svp)…', accelerator: 'Shift+CmdOrCtrl+S', click: () => sendAct('file.export') },
+          { type: 'separator' },
+          { label: '导入媒体文件…', accelerator: 'CmdOrCtrl+I', click: () => sendAct('file.import') },
+          { label: '导入整个文件夹…', click: () => sendAct('file.importdir') },
+          { type: 'separator' },
+          { label: '关闭工程并保存', click: () => sendAct('file.close_save') }
+        ]
+      },
+      {
+        label: '编辑',
+        submenu: [
+          { label: '撤销', accelerator: 'CmdOrCtrl+Z', click: () => sendAct('edit.undo') },
+          { label: '复制', accelerator: 'CmdOrCtrl+C', click: () => sendAct('edit.copy') },
+          { label: '粘贴', accelerator: 'CmdOrCtrl+V', click: () => sendAct('edit.paste') }
+        ]
+      },
+      {
+        label: '视图',
+        submenu: [
+          { label: '显示/隐藏 属性面板', click: () => sendAct('view.inspector') },
+          { label: '显示/隐藏 CueList Pro', click: () => sendAct('view.cuelist') },
+          { label: '显示/隐藏 播放状态', click: () => sendAct('view.status') },
+          { type: 'separator' },
+          { label: '保存当前窗口布局', click: () => sendAct('view.save_layout') },
+          { label: '恢复默认窗口布局', click: () => sendAct('view.reset_layout') }
+        ]
+      },
+      {
+        label: '舞台',
+        submenu: [
+          { label: '添加视频 Layer', click: () => sendAct('stage.add_video') },
+          { label: '添加标签图层', click: () => sendAct('stage.add_label') },
+          { label: '添加 Audio 图层', click: () => sendAct('stage.add_audio') },
+          { label: '添加屏幕', click: () => sendAct('stage.add_screen') },
+          { label: '添加 Cue', click: () => sendAct('stage.add_cue') }
+        ]
+      },
+      {
+        label: '播放',
+        submenu: [
+          { label: '播放 / 暂停', click: () => sendAct('play.toggle') },
+          { label: '触发下一 Cue', click: () => sendAct('play.next') },
+          { label: '重置当前 Cue', click: () => sendAct('play.reset') },
+          { label: '全部停止', click: () => sendAct('play.stop') }
+        ]
+      },
+      {
+        label: '时间码',
+        submenu: [
+          { label: '时间码监视与输入…', click: () => sendAct('tc.monitor') },
+          { label: '内部 LTC 发生器…', click: () => sendAct('tc.ltc') }
+        ]
+      },
+      {
+        label: '输出',
+        submenu: [
+          { label: '启用输出', click: () => sendAct('out.enable') },
+          { label: '关闭输出', click: () => sendAct('out.disable') },
+          { type: 'separator' },
+          { label: '导出屏幕截图…', click: () => sendAct('out.cap_screen') },
+          { label: '导出舞台截图…', click: () => sendAct('out.cap_stage') }
+        ]
+      },
+      {
+        label: '帮助',
+        submenu: [
+          { label: '偏好设置…', click: () => sendAct('help.prefs') },
+          { type: 'separator' },
+          { label: '关于 Stage Visual Player', click: () => sendAct('help.about') }
+        ]
+      }
+    ]);
+    Menu.setApplicationMenu(macMenu);
+  } else {
+    mainWindow.setMenu(null);
+  }
   mainWindow.loadURL(getRendererUrl());
 
   mainWindow.on('close', (e) => {

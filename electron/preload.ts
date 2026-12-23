@@ -57,7 +57,12 @@ const svpApi = {
     ipcRenderer.on('svp:engine-event', listener);
     return () => ipcRenderer.removeListener('svp:engine-event', listener);
   },
-  extractThumb: (filePath: string) => ipcRenderer.invoke('svp:extract-thumb', filePath)
+  extractThumb: (filePath: string) => ipcRenderer.invoke('svp:extract-thumb', filePath),
+  onMenuAction: (cb: (action: string) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, action: string) => cb(action);
+    ipcRenderer.on('svp:menu-action', listener);
+    return () => ipcRenderer.removeListener('svp:menu-action', listener);
+  }
 };
 
 contextBridge.exposeInMainWorld('svpApi', svpApi);

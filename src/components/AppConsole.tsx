@@ -417,12 +417,12 @@ export const AppConsole: React.FC = () => {
   const stateRef = useRef({
     screens, layers, cues, cells, allMedia, activeCueIdx, playState, hold, blackout,
     masterBrightness, masterVolume, stageMode, selectedLayerIdx, selectedScreenIdx,
-    screenLocked, snapEnabled, preview, panels
+    inspectorTarget, selectedCell, screenLocked, snapEnabled, preview, panels
   });
   stateRef.current = {
     screens, layers, cues, cells, allMedia, activeCueIdx, playState, hold, blackout,
     masterBrightness, masterVolume, stageMode, selectedLayerIdx, selectedScreenIdx,
-    screenLocked, snapEnabled, preview, panels
+    inspectorTarget, selectedCell, screenLocked, snapEnabled, preview, panels
   };
 
   const showToastMsg = (msg: string) => {
@@ -1678,16 +1678,55 @@ export const AppConsole: React.FC = () => {
           if (vuPeakRef.current) { vuPeakRef.current.textContent = '-∞ dB'; vuPeakRef.current.style.color = 'var(--text-muted)'; }
         }
 
-        // Draw live preview thumbnail into top countdown miniThumbRef!
+        // Draw live full-frame preview of the focused cell (or topmost playing layer) into top countdown miniThumbRef!
         const mc = miniThumbRef.current;
         if (mc) {
           const mctx = mc.getContext('2d');
           if (mctx) {
             mctx.clearRect(0, 0, mc.width, mc.height);
-            if (st.playState !== 'stopped' && nativePortRef.current > 0 && nativeStageImgRef.current && nativeStageImgRef.current.naturalWidth > 0) {
-              mctx.drawImage(nativeStageImgRef.current, 0, 0, mc.width, mc.height);
-            } else if (st.playState !== 'stopped' && stageCanvasRef.current) {
-              mctx.drawImage(stageCanvasRef.current, 0, 0, mc.width, mc.height);
+            if (st.playState !== 'stopped' && activeCue) {
+              let fLayer: LayerConfig | null = null;
+              let fCell: CellConfig | null = null;
+              let fMedia: MediaItem | null = null;
+              if (st.inspectorTarget === 'cell' && st.selectedCell.cueIdx === st.activeCueIdx) {
+                const sl = st.layers[st.selectedCell.layerIdx];
+                if (sl && sl.kind === 'video') {
+                  const sc = st.cells[`${sl.id}_${activeCue.id}`];
+                  const sm = sc ? st.allMedia.find((m) => m.id === sc.mediaId) || null : null;
+                  if (sc && sm) { fLayer = sl; fCell = sc; fMedia = sm; }
+                }
+              }
+              if (!fMedia) {
+                for (let i = 0; i < st.layers.length; i++) {
+                  const l = st.layers[i];
+                  if (l.kind !== 'video') continue;
+                  const c = st.cells[`${l.id}_${activeCue.id}`];
+                  const m = c ? st.allMedia.find((x) => x.id === c.mediaId) || null : null;
+                  if (c && m) { fLayer = l; fCell = c; fMedia = m; break; }
+                }
+              }
+              if (nativePortRef.current > 0 && nativeStageImgRef.current && nativeStageImgRef.current.naturalWidth > 0) {
+                const img = nativeStageImgRef.current;
+                if (fLayer && fLayer.w > 0 && fLayer.h > 0) {
+                  const sx = Math.max(0, Math.min(img.naturalWidth - 1, (fLayer.x / 3840) * img.naturalWidth));
+                  const sy = Math.max(0, Math.min(img.naturalHeight - 1, (fLayer.y / 2160) * img.naturalHeight));
+                  const sw = Math.max(1, Math.min(img.naturalWidth - sx, (fLayer.w / 3840) * img.naturalWidth));
+                  const sh = Math.max(1, Math.min(img.naturalHeight - sy, (fLayer.h / 2160) * img.naturalHeight));
+                  mctx.drawImage(img, sx, sy, sw, sh, 0, 0, mc.width, mc.height);
+                } else {
+                  mctx.drawImage(img, 0, 0, mc.width, mc.height);
+                }
+              } else if (fLayer && fCell && fMedia) {
+                renderLayerContent(mctx, fLayer, fCell, fMedia, mc.width, mc.height, {
+                  playing: st.playState === 'playing',
+                  hold: false,
+                  blackout: false,
+                  masterBrightness: 100,
+                  masterVolume: 0,
+                  phaseSec: fLayer.elapsed,
+                  alphaMul: 1
+                });
+              }
             }
           }
         }
@@ -2046,10 +2085,75 @@ export const AppConsole: React.FC = () => {
       label: tr(lang, 'menu.help'), items: [
         { text: tr(lang, 'help.prefs'), fn: () => { setPrefTab('general'); setModal('prefs'); } },
         { divider: true },
-        { text: '关于 Stage Visual Player', fn: () => showToastMsg(`Stage Visual Player 3.0 (${isMac ? 'macOS · 2×4K' : 'Windows · 4×4K'}) · Native C++ Engine · Chen Xing`) }
+        { text: '关于 Stage Visual Player', fn: () => showToastMsg(`Stage Visual Player 3.0 (${isMac ? 'macOS' : 'Windows'}) · Native C++ Engine · Chen Xing`) }
       ]
     }
   ];
+
+  const menuActionRef = useRef<(action: string) => void>(() => {});
+  menuActionRef.current = (action: string) => {
+    switch (action) {
+      case 'file.new':
+        if (nativePortRef.current > 0) window.svpApi?.engineCmd?.({ cmd: 'stop' });
+        else pauseAllMediaPools(true);
+        setPlayState('stopped'); setScreens([]); setLayers(createInitialLayers());
+        setPages([createInitialPage(1)]); setActivePageIdx(0); setActiveCueIdx(0); setSelectedCueIdx(0);
+        setMediaFolders([]); setUserMedia([]); setProjectPath(null); setProjectName('未命名演出工程');
+        setPreview({ mode: 'idle', cueIdx: -1, layerIdx: -1, mediaId: '', locked: false, playing: true });
+        showToastMsg('已新建空白工程');
+        break;
+      case 'file.open': handleOpenProject(); break;
+      case 'file.save': handleSaveProject(false); break;
+      case 'file.export': handleSaveProject(true); break;
+      case 'file.import': handleImportMedia(); break;
+      case 'file.importdir': handleImportFolder(); break;
+      case 'file.close_save': handleCloseAndSaveProject(); break;
+      case 'edit.undo': showToastMsg('撤销'); break;
+      case 'edit.copy': copySelection(); break;
+      case 'edit.paste': pasteSelection(); break;
+      case 'view.inspector': setPanels((p) => ({ ...p, inspector: !p.inspector })); break;
+      case 'view.cuelist': setPanels((p) => ({ ...p, cuelist: !p.cuelist })); break;
+      case 'view.status': setPanels((p) => ({ ...p, status: !p.status })); break;
+      case 'view.save_layout':
+        try { localStorage.setItem('svp_3_layout', JSON.stringify(layout)); } catch { /* ignore */ }
+        showToastMsg('已保存当前窗口布局');
+        break;
+      case 'view.reset_layout':
+        try { localStorage.removeItem('svp_3_layout'); } catch { /* ignore */ }
+        setLayout(DEFAULT_LAYOUT);
+        showToastMsg('已恢复默认窗口布局');
+        break;
+      case 'stage.add_video': addVideoLayerSafe(); break;
+      case 'stage.add_label': {
+        const n = layers.filter((x) => x.kind === 'label').length + 1;
+        const nl: LayerConfig = { ...createInitialLayers()[0], id: `lb_${Date.now()}`, name: `标签 ${n}`, kind: 'label', color: '#facc15' };
+        setLayers((p) => [nl, ...p]);
+        setSelectedLayerIdx(0);
+        setSelectedCell({ layerIdx: 0, cueIdx: 0 });
+        setInspectorTarget('labelCell');
+        break;
+      }
+      case 'stage.add_audio': addAudioLayerSafe(); break;
+      case 'stage.add_screen': addScreen(); break;
+      case 'stage.add_cue': insertCueAt(cues.length); break;
+      case 'play.toggle': triggerCue(activeCueIdx); break;
+      case 'play.next': triggerCue((activeCueIdx + 1) % cues.length); break;
+      case 'play.reset': resetCue(activeCueIdx); break;
+      case 'play.stop': stopCue(activeCueIdx); break;
+      case 'tc.monitor': setModal('tc'); break;
+      case 'tc.ltc': setModal('ltc'); break;
+      case 'out.enable': handleToggleOutputs(true); break;
+      case 'out.disable': handleToggleOutputs(false); break;
+      case 'out.cap_screen': handleExportScreenScreenshot(); break;
+      case 'out.cap_stage': handleExportStageScreenshot(); break;
+      case 'help.prefs': setPrefTab('general'); setModal('prefs'); break;
+      case 'help.about': showToastMsg('Stage Visual Player 3.0 · Native C++ Engine · Chen Xing'); break;
+    }
+  };
+  useEffect(() => {
+    const unsub = window.svpApi?.onMenuAction?.((act) => menuActionRef.current(act));
+    return () => { unsub?.(); };
+  }, []);
 
   const addScreen = () => {
     const maxScreens = isMac ? 2 : 4;
@@ -2233,38 +2337,40 @@ export const AppConsole: React.FC = () => {
   return (
     <div className="flex flex-col h-screen w-screen overflow-hidden" onClick={() => { setOpenMenu(null); setCdPopoverOpen(false); setCtxMenu(null); }}>
 
-      {/* UNIFIED SINGLE FRAMELESS TOP BAR (LARGE MENU BAR) */}
-      <header className={`h-[80px] shrink-0 border-b px-4 flex items-center justify-between relative z-30 app-drag ${platform === 'darwin' ? 'pl-20' : ''}`} style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
-        <div className="flex flex-col justify-between h-full py-2 shrink-0 z-10 app-no-drag">
+      {/* UNIFIED SINGLE FRAMELESS TOP BAR (Windows: 2-row with menu bar; macOS: sleek 1-row since menus live in macOS System Bar!) */}
+      <header className={`${isMac ? 'h-[54px] pl-20' : 'h-[80px]'} shrink-0 border-b px-4 flex items-center justify-between relative z-30 app-drag`} style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
+        <div className={`flex ${isMac ? 'items-center' : 'flex-col justify-between h-full py-2'} shrink-0 z-10 app-no-drag`}>
           <div className="flex items-center gap-2.5">
             <img src={logoImg} alt="SVP" className="w-7 h-7 rounded object-contain" />
-            <span className="text-[16px] font-bold tracking-wide" style={{ color: 'var(--text-primary)' }}>Stage Visual Player</span>
+            <span className="text-[15px] font-bold tracking-wide" style={{ color: 'var(--text-primary)' }}>Stage Visual Player</span>
           </div>
-          <nav className="flex items-center gap-1.5 relative">
-            {menus.map((m) => (
-              <div key={m.label} className="relative">
-                <button
-                  onClick={(e) => { e.stopPropagation(); setOpenMenu(openMenu === m.label ? null : m.label); }}
-                  onMouseEnter={() => { if (openMenu && openMenu !== m.label) setOpenMenu(m.label); }}
-                  className="px-3.5 py-1.5 rounded text-[14px] font-medium transition-colors"
-                  style={openMenu === m.label ? { background: 'var(--bg-surface-hover)', color: '#fff' } : { color: 'var(--text-secondary)' }}>
-                  {m.label}
-                </button>
-                {openMenu === m.label && (
-                  <div className="absolute left-0 top-9 w-60 border rounded shadow-2xl py-1.5 z-50" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }}>
-                    {m.items.map((it, idx) => it.divider ? (
-                      <div key={idx} className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
-                    ) : (
-                      <button key={idx} onClick={() => { setOpenMenu(null); it.fn?.(); }} className="w-full px-3.5 py-2 text-left flex items-center gap-2 text-[14px] hover:bg-sky-500/20">
-                        <span className="w-3.5 text-center" style={{ color: 'var(--accent)' }}>{it.checked ? '✓' : ''}</span>
-                        <span>{it.text}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ))}
-          </nav>
+          {!isMac && (
+            <nav className="flex items-center gap-1.5 relative">
+              {menus.map((m) => (
+                <div key={m.label} className="relative">
+                  <button
+                    onClick={(e) => { e.stopPropagation(); setOpenMenu(openMenu === m.label ? null : m.label); }}
+                    onMouseEnter={() => { if (openMenu && openMenu !== m.label) setOpenMenu(m.label); }}
+                    className="px-3.5 py-1.5 rounded text-[14px] font-medium transition-colors"
+                    style={openMenu === m.label ? { background: 'var(--bg-surface-hover)', color: '#fff' } : { color: 'var(--text-secondary)' }}>
+                    {m.label}
+                  </button>
+                  {openMenu === m.label && (
+                    <div className="absolute left-0 top-9 w-60 border rounded shadow-2xl py-1.5 z-50" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }}>
+                      {m.items.map((it, idx) => it.divider ? (
+                        <div key={idx} className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
+                      ) : (
+                        <button key={idx} onClick={() => { setOpenMenu(null); it.fn?.(); }} className="w-full px-3.5 py-2 text-left flex items-center gap-2 text-[14px] hover:bg-sky-500/20">
+                          <span className="w-3.5 text-center" style={{ color: 'var(--accent)' }}>{it.checked ? '✓' : ''}</span>
+                          <span>{it.text}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </nav>
+          )}
         </div>
 
         {/* Movable V1 Countdown Card */}

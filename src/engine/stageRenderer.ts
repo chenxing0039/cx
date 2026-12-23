@@ -481,16 +481,41 @@ export function renderLayerContent(
   const kt = kelvinTint(cell.color.temp);
   if (kt) { ctx.fillStyle = kt; ctx.fillRect(0, 0, w, h); }
 
-  const fMax = Math.max(
-    cell.feather.top, cell.feather.bottom, cell.feather.left, cell.feather.right,
-    layer.feather.top, layer.feather.bottom, layer.feather.left, layer.feather.right
-  );
-  if (fMax > 0) {
-    const fg = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * (0.5 - fMax / 130), w / 2, h / 2, Math.max(w, h) * 0.56);
-    fg.addColorStop(0, 'rgba(0,0,0,0)');
-    fg.addColorStop(1, 'rgba(0,0,0,0.95)');
-    ctx.fillStyle = fg;
-    ctx.fillRect(0, 0, w, h);
+  const fTop = Math.min(50, Math.max(0, (cell.feather.top || 0) + (layer.feather.top || 0)));
+  const fBot = Math.min(50, Math.max(0, (cell.feather.bottom || 0) + (layer.feather.bottom || 0)));
+  const fLeft = Math.min(50, Math.max(0, (cell.feather.left || 0) + (layer.feather.left || 0)));
+  const fRight = Math.min(50, Math.max(0, (cell.feather.right || 0) + (layer.feather.right || 0)));
+  if (fTop > 0.1) {
+    const fh = (fTop / 100) * h;
+    const g = ctx.createLinearGradient(0, 0, 0, fh);
+    g.addColorStop(0, 'rgba(0,0,0,1)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, fh);
+  }
+  if (fBot > 0.1) {
+    const fh = (fBot / 100) * h;
+    const g = ctx.createLinearGradient(0, h, 0, h - fh);
+    g.addColorStop(0, 'rgba(0,0,0,1)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, h - fh, w, fh);
+  }
+  if (fLeft > 0.1) {
+    const fw = (fLeft / 100) * w;
+    const g = ctx.createLinearGradient(0, 0, fw, 0);
+    g.addColorStop(0, 'rgba(0,0,0,1)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, fw, h);
+  }
+  if (fRight > 0.1) {
+    const fw = (fRight / 100) * w;
+    const g = ctx.createLinearGradient(w, 0, w - fw, 0);
+    g.addColorStop(0, 'rgba(0,0,0,1)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(w - fw, 0, fw, h);
   }
 
   ctx.restore();
