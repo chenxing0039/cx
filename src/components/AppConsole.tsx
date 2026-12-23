@@ -447,6 +447,10 @@ export const AppConsole: React.FC = () => {
   const miniThumbRef = useRef<HTMLCanvasElement | null>(null);
   const vuMaskLRef = useRef<HTMLDivElement | null>(null);
   const vuMaskRRef = useRef<HTMLDivElement | null>(null);
+  const vuPkLRef = useRef<HTMLSpanElement | null>(null);
+  const vuPkRRef = useRef<HTMLSpanElement | null>(null);
+  const vuClLRef = useRef<HTMLSpanElement | null>(null);
+  const vuClRRef = useRef<HTMLSpanElement | null>(null);
   const vuPeakRef = useRef<HTMLDivElement | null>(null);
   const cdMeterLRef = useRef<HTMLDivElement | null>(null);
   const cdMeterRRef = useRef<HTMLDivElement | null>(null);
@@ -1780,24 +1784,45 @@ export const AppConsole: React.FC = () => {
             active = true;
           }
         }
+        const rulerDb = [0, -3, -6, -12, -18, -24, -36, -48, -60];
+        const dbfsToPct = (db: number) => {
+          if (db >= 0) return 100;
+          if (db <= -60) return 0;
+          for (let i = 0; i < rulerDb.length - 1; i++) {
+            const hi = rulerDb[i], lo = rulerDb[i + 1];
+            if (db <= hi && db >= lo) {
+              const topP = 100 - (i / (rulerDb.length - 1)) * 100;
+              const botP = 100 - ((i + 1) / (rulerDb.length - 1)) * 100;
+              return botP + ((db - lo) / (hi - lo)) * (topP - botP);
+            }
+          }
+          return 0;
+        };
+        const setLamp = (el: HTMLSpanElement | null, on: boolean, onCol: string, offCol: string) => {
+          if (!el) return;
+          el.style.background = on ? onCol : offCol;
+          el.style.boxShadow = on ? `0 0 6px ${onCol}` : 'none';
+        };
         if (active) {
-          const pctL = Math.max(0, Math.min(100, ((dbL + 60) / 60) * 100));
-          const pctR = Math.max(0, Math.min(100, ((dbR + 60) / 60) * 100));
+          const pctL = dbfsToPct(dbL);
+          const pctR = dbfsToPct(dbR);
           if (vuMaskLRef.current) vuMaskLRef.current.style.height = `${(100 - pctL).toFixed(1)}%`;
           if (vuMaskRRef.current) vuMaskRRef.current.style.height = `${(100 - pctR).toFixed(1)}%`;
           if (cdMeterLRef.current) cdMeterLRef.current.style.height = `${pctL.toFixed(0)}%`;
           if (cdMeterRRef.current) cdMeterRRef.current.style.height = `${pctR.toFixed(0)}%`;
-          const pk = Math.max(dbL, dbR);
-          if (vuPeakRef.current) {
-            vuPeakRef.current.textContent = `${pk.toFixed(1)} dB`;
-            vuPeakRef.current.style.color = pk > -6 ? '#ef4444' : pk > -12 ? '#eab308' : '#22c55e';
-          }
+          setLamp(vuPkLRef.current, dbL >= -6, '#fbbf24', '#3d3014');
+          setLamp(vuPkRRef.current, dbR >= -6, '#fbbf24', '#3d3014');
+          setLamp(vuClLRef.current, dbL >= -0.6, '#ef4444', '#3d1a1a');
+          setLamp(vuClRRef.current, dbR >= -0.6, '#ef4444', '#3d1a1a');
         } else {
           if (vuMaskLRef.current) vuMaskLRef.current.style.height = '100%';
           if (vuMaskRRef.current) vuMaskRRef.current.style.height = '100%';
           if (cdMeterLRef.current) cdMeterLRef.current.style.height = '0%';
           if (cdMeterRRef.current) cdMeterRRef.current.style.height = '0%';
-          if (vuPeakRef.current) { vuPeakRef.current.textContent = '-∞ dB'; vuPeakRef.current.style.color = 'var(--text-muted)'; }
+          setLamp(vuPkLRef.current, false, '#fbbf24', '#3d3014');
+          setLamp(vuPkRRef.current, false, '#fbbf24', '#3d3014');
+          setLamp(vuClLRef.current, false, '#ef4444', '#3d1a1a');
+          setLamp(vuClRRef.current, false, '#ef4444', '#3d1a1a');
         }
 
         // Draw live full-frame preview of the focused cell (or topmost playing layer) into top countdown miniThumbRef!
@@ -3035,13 +3060,63 @@ export const AppConsole: React.FC = () => {
                 <div ref={stageBadgeRef} className="absolute top-2 left-2.5 px-2 py-0.5 rounded text-[10px] mono pointer-events-none border" style={{ background: 'rgba(16,17,20,0.85)', borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }} />
               </div>
 
-              {/* CLEAN FIXED-HEIGHT 2-BAR VU METER (NO JUMPING dB NUMBERS OR OUTER SCALE) */}
-              <div className="w-[32px] shrink-0 border-l flex flex-col items-center py-2 px-1.5" style={{ background: '#101114', borderColor: 'var(--border-subtle)' }}>
-                <div className="flex-1 w-full flex items-stretch justify-center gap-1.5 min-h-0">
-                  <div className="vu-bar-track"><div className="vu-bar-gradient" /><div ref={vuMaskLRef} className="vu-bar-mask" style={{ height: '100%' }} /></div>
-                  <div className="vu-bar-track"><div className="vu-bar-gradient" /><div ref={vuMaskRRef} className="vu-bar-mask" style={{ height: '100%' }} /></div>
+              {/* PRO DIGITAL 0..-60 dBFS SMOOTH GRADIENT VU METER (PK/CL LEDs, NO PEAK HOLD LINE) */}
+              <div className="w-[74px] shrink-0 border-l flex flex-col py-2 px-1.5" style={{ background: '#101217', borderColor: 'var(--border-subtle)' }}>
+                <div className="flex items-start justify-between mb-1.5 px-0.5">
+                  <span className="text-[9px] font-semibold leading-none mt-1" style={{ color: 'var(--text-muted)' }}>dBFS</span>
+                  <div className="flex items-center gap-1.5">
+                    <div className="flex flex-col items-center gap-1">
+                      <div className="flex items-center gap-0.5 leading-none">
+                        <span ref={vuPkLRef} className="w-1.5 h-1.5 rounded-full inline-block" style={{ background: '#3d3014' }} />
+                        <span className="text-[7.5px] font-bold" style={{ color: '#9a7b32' }}>PK</span>
+                      </div>
+                      <div className="flex items-center gap-0.5 leading-none">
+                        <span ref={vuClLRef} className="w-1.5 h-1.5 rounded-full inline-block" style={{ background: '#3d1a1a' }} />
+                        <span className="text-[7.5px] font-bold" style={{ color: '#9e4747' }}>CL</span>
+                      </div>
+                    </div>
+                    <div className="flex flex-col items-center gap-1">
+                      <div className="flex items-center gap-0.5 leading-none">
+                        <span ref={vuPkRRef} className="w-1.5 h-1.5 rounded-full inline-block" style={{ background: '#3d3014' }} />
+                        <span className="text-[7.5px] font-bold" style={{ color: '#9a7b32' }}>PK</span>
+                      </div>
+                      <div className="flex items-center gap-0.5 leading-none">
+                        <span ref={vuClRRef} className="w-1.5 h-1.5 rounded-full inline-block" style={{ background: '#3d1a1a' }} />
+                        <span className="text-[7.5px] font-bold" style={{ color: '#9e4747' }}>CL</span>
+                      </div>
+                    </div>
+                  </div>
                 </div>
-                <div className="flex items-center justify-center w-full gap-2 mt-1.5 mono text-[8px]" style={{ color: 'var(--text-muted)' }}><span>L</span><span>R</span></div>
+                <div className="flex-1 w-full flex items-stretch gap-1 min-h-0 relative">
+                  <div className="w-[22px] flex flex-col justify-between items-end pr-0.5 mono text-[8.5px] leading-none shrink-0 py-[1px]">
+                    <span className="font-bold" style={{ color: '#f87171' }}>0</span>
+                    <span style={{ color: '#fb923c' }}>-3</span>
+                    <span style={{ color: '#facc15' }}>-6</span>
+                    <span style={{ color: '#cbd5e1' }}>-12</span>
+                    <span className="font-semibold" style={{ color: '#cbd5e1' }}>-18</span>
+                    <span style={{ color: '#94a3b8' }}>-24</span>
+                    <span style={{ color: '#94a3b8' }}>-36</span>
+                    <span style={{ color: '#94a3b8' }}>-48</span>
+                    <span style={{ color: '#64748b' }}>-60</span>
+                  </div>
+                  <div className="w-[4px] border-r border-slate-700/70 flex flex-col justify-between py-[3px] shrink-0">
+                    <div className="w-full h-[1.5px] bg-red-400" />
+                    <div className="w-full h-px bg-orange-400/80" />
+                    <div className="w-full h-px bg-yellow-400/80" />
+                    <div className="w-full h-px bg-slate-500" />
+                    <div className="w-full h-[1.5px] bg-sky-300/80" />
+                    <div className="w-full h-px bg-slate-500" />
+                    <div className="w-full h-px bg-slate-500" />
+                    <div className="w-full h-px bg-slate-500" />
+                    <div className="w-full h-px bg-slate-600" />
+                  </div>
+                  <div className="flex-1 flex items-stretch justify-center gap-1.5 relative">
+                    <div className="absolute left-0 right-0 h-px bg-sky-300/20 pointer-events-none" style={{ top: '50%' }} />
+                    <div className="vu-bar-track"><div className="vu-bar-gradient" /><div ref={vuMaskLRef} className="vu-bar-mask" style={{ height: '100%' }} /></div>
+                    <div className="vu-bar-track"><div className="vu-bar-gradient" /><div ref={vuMaskRRef} className="vu-bar-mask" style={{ height: '100%' }} /></div>
+                  </div>
+                </div>
+                <div className="flex items-center justify-end w-full pr-2 gap-2.5 mt-1.5 text-[10px] font-bold leading-none" style={{ color: '#e2e8f0' }}><span>L</span><span>R</span></div>
               </div>
             </div>
           </section>

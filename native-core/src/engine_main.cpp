@@ -678,7 +678,7 @@ int main() {
     static double patternTimeSec = 0.0;
     if (playState == "playing" && !hold) patternTimeSec += dt;
     else if (playState == "stopped") patternTimeSec = 0.0;
-    compositor.renderStage(renderSlots, patternRenderer, masterBrightness, static_cast<float>(patternTimeSec));
+    compositor.renderStage(renderSlots, patternRenderer, masterBrightness, static_cast<float>(patternTimeSec), static_cast<float>(now));
 
     // 4. Present uncompressed shared VRAM texture to ALL physical extended outputs (0ms sync, DwmFlush tear-free!)
     GLuint outTex = hold ? compositor.holdTexture() : compositor.liveTexture();

@@ -430,3 +430,16 @@
   - 升级 [`ltcGenerator.ts`](file:///home/antigravity/chenxing0039/cx/src/engine/ltcGenerator.ts) 为真实 SMPTE 双向引擎：支持 `23.976 / 24 / 25 / 29.97 DF / 29.97 NDF / 30` 国际标准帧率、指定声卡通道输出真实 LTC 曼彻斯特音频信号、Cue 属性绑定自定义起始时码随播放发码，以及真实音频线路输入 LTC 实时解码锁定触发。
 - **界面净化**：移除双端复制/粘贴时的文字提示 Toast 及多余小字说明。
 - **全三端同步打包**：恢复 `Windows x64 NSIS (.exe)`、`macOS Apple Silicon (M 芯片 .dmg)`、`macOS Intel x64 (10.13.6+ .dmg)` 三个版本同步构建。
+
+### 26.5 问题记录与根因排查：Windows 端（原生 C++ 引擎）播放无预览画面（黑屏）
+- **问题现象**：Windows 端导入并播放 HAP 视频（`M4_MianYiTi.mov`），Cue 计时与音频 VU 正常推进，但舞台预览区与顶部小预览框均为纯黑无画面。
+- **精确根因（时钟源错位导致 Crossfade 永久锁死在黑场旧帧）**：
+  1. 在 [`engine_main.cpp`](file:///home/antigravity/chenxing0039/cx/native-core/src/engine_main.cpp#L286) 触发 Cue 播放时，`compositor.beginCrossfade(fadeSec, glfwGetTime())` 使用的是程序启动以来的**绝对运行时间** `glfwGetTime()`（例如启动软件 45 秒后点击播放，`fadeStartSec_ = 45.0`）。
+  2. 在上一版修复“动态呼吸测试素材暂停”时，[`engine_main.cpp`](file:///home/antigravity/chenxing0039/cx/native-core/src/engine_main.cpp#L678-L681) 将 `compositor.renderStage(..., timeSec)` 的参数改成了从 `0.0` 开始累加的暂停感知计时器 `patternTimeSec`。
+  3. 而 [`compositor.cpp`](file:///home/antigravity/chenxing0039/cx/native-core/src/compositor.cpp#L486) 的淡入淡出过渡计算 `p = (timeSec - fadeStartSec_) / fadeDurationSec_` 复用了同一个 `timeSec` 参数，导致 `p = (0.0 - 45.0) / 0.5 = -90.0`，被 `clamp(p, 0, 1)` 锁死为 `0.0`，画面因此永久停留在播放前截取的纯黑 `fadeFromTex_` 上，新画面无法淡入显示。
+- **修复方案（待用户确认后立即合入）**：在 `StageCompositor::renderStage` 中分离 `patternTimeSec`（专供测试素材暂停/播放）与 `nowSec`（专供 `glfwGetTime()` 淡入淡出进度计算），彻底消除时钟源冲突。
+
+### 26.6 Windows 预览黑屏根治 + 专业数字 0..-60 dBFS 平滑渐变音柱（仅打包 Windows 版）
+- **Windows 预览黑屏彻底修复**：[`StageCompositor::renderStage`](file:///home/antigravity/chenxing0039/cx/native-core/src/compositor.cpp) 新增独立 `nowSec` 参数专供淡入淡出过渡计算，与测试素材暂停时钟 `patternTimeSec` 彻底解耦，并加入 `p < 0` 保护，消除黑场锁死。
+- **舞台预览区右侧音柱升级**：采用国际数字音频标准 `0 / -3 / -6 / -12 / -18 / -24 / -36 / -48 / -60 dBFS` 静态刻度尺 + 非线性专业映射曲线 + 6 段广电级平滑渐变起伏双柱 + 顶部双声道 `PK / CL` 指示灯（按用户要求不显示白色峰值保持线）。
+- **构建目标**：仅打包 Windows x64 安装包（`.exe`），暂跳过 macOS 构建。

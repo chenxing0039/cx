@@ -361,7 +361,8 @@ void StageCompositor::renderStage(
   const std::vector<RenderLayerSlot>& slots,
   PatternRenderer& patternRenderer,
   float masterBrightness,
-  float timeSec
+  float timeSec,
+  float nowSec
 ) {
   if (!program_ || !stageFbo_) return;
 
@@ -481,10 +482,11 @@ void StageCompositor::renderStage(
   gl::glUseProgram(0);
   gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
-  // Smooth GPU Crossfade pass if active
+  // Smooth GPU Crossfade pass if active (uses monotonic nowSec, NOT pause-aware patternTimeSec!)
   if (fadeActive_) {
-    float p = (timeSec - fadeStartSec_) / std::max(0.01f, fadeDurationSec_);
-    if (p >= 1.0f) {
+    float fadeClock = (nowSec >= 0.0f) ? nowSec : timeSec;
+    float p = (fadeClock - fadeStartSec_) / std::max(0.01f, fadeDurationSec_);
+    if (p >= 1.0f || p < 0.0f) {
       fadeActive_ = false;
     } else {
       gl::glBindFramebuffer(GL_FRAMEBUFFER, presentFbo_);

@@ -258,7 +258,7 @@ input[type="range"].pro-slider::-webkit-slider-thumb {
 .media-card.selected { background: var(--accent-soft); border-color: var(--accent); }
 .media-card.flash-locate { outline: 2px solid #f59e0b; background: rgba(245, 158, 11, 0.18); }
 
-.vu-bar-track { width: 7px; height: 100%; border-radius: 2px; background: #0c0d10; border: 1px solid #262930; position: relative; overflow: hidden; }
-.vu-bar-gradient { position: absolute; inset: 0; background: linear-gradient(to top, #16a34a 0%, #22c55e 52%, #eab308 74%, #f97316 88%, #ef4444 100%); }
-.vu-bar-mask { position: absolute; top: 0; left: 0; right: 0; background: #0c0d10; transition: height 65ms linear; }
+.vu-bar-track { width: 11px; height: 100%; border-radius: 3px; background: #08090c; border: 1px solid #242934; position: relative; overflow: hidden; }
+.vu-bar-gradient { position: absolute; inset: 1px; border-radius: 2px; background: linear-gradient(180deg, #ff4d4d 0%, #ff6b3d 6%, #fb9633 14%, #f4d344 26%, #9ce36b 42%, #38d9f0 64%, #2ee57b 85%, #18b860 100%); }
+.vu-bar-mask { position: absolute; top: 0; left: 0; right: 0; background: rgba(8, 9, 12, 0.92); transition: height 45ms linear; }
 .cell-drop-active { outline: 1px dashed var(--accent) !important; background: var(--accent-soft) !important; }

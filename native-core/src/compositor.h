@@ -30,7 +30,8 @@ public:
     const std::vector<RenderLayerSlot>& slots,
     PatternRenderer& patternRenderer,
     float masterBrightness,
-    float timeSec
+    float timeSec,
+    float nowSec = -1.0f
   );
 
   // Start a smooth GPU crossfade from current presented frame to incoming Cue over durationSec
