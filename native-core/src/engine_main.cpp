@@ -643,7 +643,10 @@ int main() {
       previewPlayer->updateAndRenderToFbo();
     }
 
-    compositor.renderStage(renderSlots, patternRenderer, masterBrightness, static_cast<float>(now));
+    static double patternTimeSec = 0.0;
+    if (playState == "playing" && !hold) patternTimeSec += dt;
+    else if (playState == "stopped") patternTimeSec = 0.0;
+    compositor.renderStage(renderSlots, patternRenderer, masterBrightness, static_cast<float>(patternTimeSec));
 
     // 4. Present 4K uncompressed shared VRAM texture to ALL physical extended outputs (0ms sync, DwmFlush tear-free!)
     GLuint outTex = hold ? compositor.holdTexture() : compositor.liveTexture();

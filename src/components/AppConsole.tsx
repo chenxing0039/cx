@@ -1258,6 +1258,7 @@ export const AppConsole: React.FC = () => {
     let lastTs = performance.now();
     let uiAccum = 0;
     let vuAccum = 0;
+    let patternPhaseSec = 0;
     let extSec = 10 * 3600;
     let fCnt = 0;
 
@@ -1305,7 +1306,7 @@ export const AppConsole: React.FC = () => {
             blackout: false,
             masterBrightness: st.masterBrightness,
             masterVolume: st.masterVolume,
-            phaseSec: l.elapsed,
+            phaseSec: media.pattern ? patternPhaseSec : l.elapsed,
             alphaMul
           });
         }
@@ -1343,6 +1344,9 @@ export const AppConsole: React.FC = () => {
       resizeCanvases();
       const st = stateRef.current;
 
+      if (st.playState === 'playing') patternPhaseSec += dt;
+      else if (st.playState === 'stopped') patternPhaseSec = 0;
+
       // Advance live playback clocks in-place & keep audio-only layers + crossfade URLs in sync
       const activeCue = st.cues[st.activeCueIdx];
       const activeUrls = new Set<string>();
@@ -1356,13 +1360,13 @@ export const AppConsole: React.FC = () => {
           const cell = st.cells[`${l.id}_${activeCue.id}`];
           const media = cell ? st.allMedia.find((m) => m.id === cell.mediaId) || null : null;
           if (media?.mediaUrl) {
-            activeUrls.add(media.mediaUrl);
+            activeUrls.add(`${l.id}::${media.mediaUrl}`);
             // If hidden via Eye icon in fallback mode, keep decoding silently in background so re-showing never restarts!
             if (nativePortRef.current <= 0 && !l.visible && l.kind === 'video') {
-              getMediaElement(media, true, true, 0, cell?.speed ?? 1, false);
+              getMediaElement(media, true, true, 0, cell?.speed ?? 1, false, false, l.id);
             }
             const nInfo = nativePortRef.current > 0 ? nativeTelemetryRef.current.layers[l.id] : null;
-            const info = nInfo && nInfo.hasMedia ? { currentTime: nInfo.t, duration: nInfo.d } : getMediaPlaybackInfo(media.mediaUrl);
+            const info = nInfo && nInfo.hasMedia ? { currentTime: nInfo.t, duration: nInfo.d } : getMediaPlaybackInfo(media.mediaUrl, l.id);
             if (info) {
               l.elapsed = info.currentTime;
               if (info.currentTime > maxRealTime) maxRealTime = info.currentTime;
@@ -1384,7 +1388,9 @@ export const AppConsole: React.FC = () => {
               l.muted || cell.muted,
               (st.masterVolume / 100) * (l.volume / 100) * (cell.volume / 100),
               cell.speed,
-              false
+              false,
+              false,
+              l.id
             );
           }
         });
@@ -1395,7 +1401,7 @@ export const AppConsole: React.FC = () => {
               st.layers.forEach((l) => {
                 const cell = st.cells[`${l.id}_${fCue.id}`];
                 const media = cell ? st.allMedia.find((m) => m.id === cell.mediaId) || null : null;
-                if (media?.mediaUrl) activeUrls.add(media.mediaUrl);
+                if (media?.mediaUrl) activeUrls.add(`${l.id}::${media.mediaUrl}`);
               });
             }
           }
@@ -1723,8 +1729,9 @@ export const AppConsole: React.FC = () => {
                   blackout: false,
                   masterBrightness: 100,
                   masterVolume: 0,
-                  phaseSec: fLayer.elapsed,
-                  alphaMul: 1
+                  phaseSec: fMedia.pattern ? patternPhaseSec : fLayer.elapsed,
+                  alphaMul: 1,
+                  silentPreview: true
                 });
               }
             }
@@ -2728,17 +2735,13 @@ export const AppConsole: React.FC = () => {
                 <div ref={stageBadgeRef} className="absolute top-2 left-2.5 px-2 py-0.5 rounded text-[10px] mono pointer-events-none border" style={{ background: 'rgba(16,17,20,0.85)', borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }} />
               </div>
 
-              {/* STYLE F CALIBRATED REAL-dB VERTICAL VU METER */}
-              <div className="w-[54px] shrink-0 border-l flex flex-col items-center py-2 px-1.5" style={{ background: '#101114', borderColor: 'var(--border-subtle)' }}>
-                <div ref={vuPeakRef} className="mono text-[9px] font-semibold mb-1 leading-none" style={{ color: 'var(--text-muted)' }}>-∞ dB</div>
-                <div className="flex-1 w-full flex items-stretch justify-center gap-1 min-h-0">
-                  <div className="flex flex-col justify-between items-end pr-0.5 mono text-[8px] leading-none" style={{ color: 'var(--text-muted)' }}>
-                    <span>0</span><span>-6</span><span>-12</span><span>-24</span><span>-48</span><span>-60</span>
-                  </div>
+              {/* CLEAN FIXED-HEIGHT 2-BAR VU METER (NO JUMPING dB NUMBERS OR OUTER SCALE) */}
+              <div className="w-[32px] shrink-0 border-l flex flex-col items-center py-2 px-1.5" style={{ background: '#101114', borderColor: 'var(--border-subtle)' }}>
+                <div className="flex-1 w-full flex items-stretch justify-center gap-1.5 min-h-0">
                   <div className="vu-bar-track"><div className="vu-bar-gradient" /><div ref={vuMaskLRef} className="vu-bar-mask" style={{ height: '100%' }} /></div>
                   <div className="vu-bar-track"><div className="vu-bar-gradient" /><div ref={vuMaskRRef} className="vu-bar-mask" style={{ height: '100%' }} /></div>
                 </div>
-                <div className="flex items-center justify-end w-full pr-1 gap-2 mt-1 mono text-[8px]" style={{ color: 'var(--text-muted)' }}><span>L</span><span>R</span></div>
+                <div className="flex items-center justify-center w-full gap-2 mt-1.5 mono text-[8px]" style={{ color: 'var(--text-muted)' }}><span>L</span><span>R</span></div>
               </div>
             </div>
           </section>
@@ -3631,7 +3634,7 @@ export const AppConsole: React.FC = () => {
                     }
                     const cell = getCell(layerIndex, activeCueIdx);
                     const m = cell ? findMedia(cell.mediaId) : null;
-                    if (m?.mediaUrl) seekMediaUrl(m.mediaUrl, targetSec);
+                    if (m?.mediaUrl) seekMediaUrl(m.mediaUrl, targetSec, layer?.id);
                   };
                   const seekAllActiveReal = (targetSec: number) => {
                     if (nativePortRef.current > 0) {

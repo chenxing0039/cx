@@ -33,10 +33,18 @@ export const OutputWindow: React.FC<{ screenId: string }> = ({ screenId }) => {
       }
     });
     let raf = 0;
-    const startTs = performance.now();
+    let lastTs = performance.now();
+    let patternPhaseSec = 0;
     const loop = (ts: number) => {
+      const dt = Math.min(0.1, Math.max(0, (ts - lastTs) / 1000));
+      lastTs = ts;
       const canvas = canvasRef.current;
       const st = stateRef.current;
+      if (st) {
+        const effState = st.playState ?? (st.isPlaying ? 'playing' : 'stopped');
+        if (effState === 'playing' && !st.hold) patternPhaseSec += dt;
+        else if (effState === 'stopped') patternPhaseSec = 0;
+      }
       if (canvas && st) {
         const w = Math.max(1, Math.round(window.innerWidth));
         const h = Math.max(1, Math.round(window.innerHeight));
@@ -57,7 +65,7 @@ export const OutputWindow: React.FC<{ screenId: string }> = ({ screenId }) => {
             masterBrightness: st.masterBrightness,
             masterVolume: st.masterVolume,
             ts,
-            phaseSec: (ts - startTs) / 1000,
+            phaseSec: patternPhaseSec,
             transition: st.transition
           });
         }

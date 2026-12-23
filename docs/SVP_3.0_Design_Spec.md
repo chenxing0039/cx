@@ -402,3 +402,15 @@
 1. **macOS 原生系统菜单栏统一**：`electron/main.ts` 在 macOS 上通过 `Menu.buildFromTemplate` + `Menu.setApplicationMenu` 将「文件 / 编辑 / 视图 / 舞台 / 播放 / 时间码 / 输出 / 帮助」全部原生注册到苹果系统顶部菜单栏，通过 `svp:menu-action` IPC 触发前端真实功能；窗口内移除重复菜单栏，精简为 `54px` 单行顶栏，且不显示 `macOS · 2×4K` 徽标文字。
 2. **修复四边独立羽化**：`src/engine/stageRenderer.ts` 移除旧的圆形径向渐变 `createRadialGradient`，改用上 / 下 / 左 / 右四边独立线性渐变羽化，与原生 C++ GPU 着色器保持 100% 一致。
 3. **修复顶部倒计时小预览框满屏显示**：`miniThumbRef` 改为按当前聚焦图层（选中单元格或最上层播放图层）的 `(x, y, w, h)` 精准裁切并铺满整个小预览框，不再缩在左上角。
+
+### 26.3 macOS 实机深度修复（同视频多图层静音加速 / 点击单元格音频呲呲杂音 / 动态呼吸暂停跟随 / 音柱精简 / 自定义比例屏二次裁切修复）
+- **自定义超宽屏幕输出到 1920×1080 扩展屏画面左右缺失根因与修复**：
+  - 原因：此前 [`renderScreenToCanvas`](file:///home/antigravity/chenxing0039/cx/src/engine/stageRenderer.ts) 先将 `layer.w * scaleX` 与 `layer.h * scaleY` 预压缩成一个细高矩形再传入 [`renderLayerContent`](file:///home/antigravity/chenxing0039/cx/src/engine/stageRenderer.ts)，触发 `drawScaledSource` 二次裁切，把原本 16:9 画面左右切掉。
+  - 修复：改为在输出画布顶层统一应用一次 `ctx.scale(scaleX, scaleY)`，所有图层按真实舞台坐标 `(layer.x - screen.x, layer.y - screen.y, layer.w, layer.h)` 渲染，确保扩展输出 100% 完整保留舞台预览区内的画面内容（LED 处理器再拉伸回实际超宽屏体时比例还原且零内容丢失）。
+- **同视频多图层静音倍速 + 点击其他单元格音频“呲呲呲”杂音彻底根治**：
+  - 将 [`stageRenderer.ts`](file:///home/antigravity/chenxing0039/cx/src/engine/stageRenderer.ts) 的视频/音频解码池键名升级为按图层隔离 `${layer.id}::${media.mediaUrl}`，同一视频复制到多个图层时各图层独立解码、互不抢占 `muted`/`volume`，彻底根除静音某层引发其他层时钟倍速漂移。
+  - 将顶部倒计时小预览框 `miniThumbRef` 改为传入 `silentPreview: true`，点击任意单元格切换焦点时不再触碰正在播放图层的真实音量，彻底消除“呲呲呲”杂音。
+- **动态呼吸 (`breathe`) 等测试素材严格跟随 Cue 播放/暂停/停止**：
+  - [`AppConsole.tsx`](file:///home/antigravity/chenxing0039/cx/src/components/AppConsole.tsx)、[`OutputWindow.tsx`](file:///home/antigravity/chenxing0039/cx/src/components/OutputWindow.tsx) 与原生 C++ [`engine_main.cpp`](file:///home/antigravity/chenxing0039/cx/native-core/src/engine_main.cpp) 统一改用暂停感知计时器（仅在 `playing && !hold` 时推进，暂停即定格，停止即归零）。
+- **舞台预览区右侧音柱精简**：
+  - 移除顶部跳动的 `-∞ dB` 数值与外侧 `0/-6/-12/-24/-48/-60` 刻度文字，改为固定宽高 `32px` 的极简双通道彩色音柱（仅保留内部 `L` / `R` 两条彩色电平柱随音频平滑起伏）。
