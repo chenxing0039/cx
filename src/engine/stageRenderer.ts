@@ -698,6 +698,8 @@ export function renderScreenToCanvas(
     masterVolume: number;
     ts: number;
     phaseSec?: number;
+    soloLayerId?: string | null;
+    playbackSync?: boolean;
     transition?: { fromCueId: string; toCueId: string; startEpochMs: number; durationMs: number } | null;
   }
 ) {
@@ -737,6 +739,7 @@ export function renderScreenToCanvas(
   const collectUrls = (cid: string) => {
     layers.forEach((layer) => {
       if (layer.kind === 'audio' || layer.kind === 'label') return;
+      if (opts.soloLayerId && layer.id !== opts.soloLayerId) return;
       const cell = cells[`${layer.id}_${cid}`];
       const media = cell ? allMedia.find((m) => m.id === cell.mediaId) : null;
       if (media?.mediaUrl) activeUrls.add(`${layer.id}::${media.mediaUrl}`);
@@ -745,7 +748,7 @@ export function renderScreenToCanvas(
   collectUrls(activeCueId);
   if (fadeFromCueId) collectUrls(fadeFromCueId);
   syncActiveMediaUrls(activeUrls, effectivePlayState === 'playing');
-  if (effectivePlayState === 'playing') syncMultiLayerPlayback(Array.from(activeUrls));
+  if (effectivePlayState === 'playing' && opts.playbackSync !== false) syncMultiLayerPlayback(Array.from(activeUrls));
 
   // If any active video is mid-seek with no frame ready yet, keep the previous frame on canvas instead of flashing black!
   let anyMidSeekNotReady = false;
@@ -774,6 +777,7 @@ export function renderScreenToCanvas(
     for (let i = layers.length - 1; i >= 0; i--) {
       const layer = layers[i];
       if (layer.kind === 'audio' || layer.kind === 'label' || !layer.visible) continue;
+      if (opts.soloLayerId && layer.id !== opts.soloLayerId) continue;
       const cell = cells[`${layer.id}_${cid}`];
       const media = cell ? allMedia.find((m) => m.id === cell.mediaId) || null : null;
       if (!cell || !media) continue;

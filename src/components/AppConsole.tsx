@@ -388,9 +388,19 @@ export const AppConsole: React.FC = () => {
   });
   const toggleAcc = (k: string) => setAcc((prev) => ({ ...prev, [k]: !prev[k] }));
 
+  // Single-cell double-click solo playback (null = full Cue playback)
+  const [soloLayerId, setSoloLayerId] = useState<string | null>(null);
+
+  // Real Undo History Stack (up to 40 snapshots, debounced so drags/sliders record 1 clean step)
+  const undoStackRef = useRef<Array<{ screens: ScreenConfig[]; layers: LayerConfig[]; pages: RunShowPage[]; activePageIdx: number }>>([]);
+  const lastUndoSnapRef = useRef<string>('');
+  const isUndoingRef = useRef<boolean>(false);
+
   // Clipboard & Context Menus
   const clipboardCellRef = useRef<CellConfig | null>(null);
   const clipboardCueRef = useRef<{ cue: CueConfig; cells: Record<string, CellConfig> } | null>(null);
+  const clipboardScreenRef = useRef<ScreenConfig | null>(null);
+  const clipboardLayerRef = useRef<LayerConfig | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ kind: 'media' | 'folder' | 'mediaBlank' | 'cue' | 'cell' | 'stageScreen' | 'stageLayer'; x: number; y: number; id?: string; lIdx?: number; cIdx?: number; sIdx?: number } | null>(null);
 
   // Timecode & MIDI (Real SMPTE LTC Generator + Real LTC Audio Input Receiver)
@@ -469,13 +479,60 @@ export const AppConsole: React.FC = () => {
     screens, layers, cues, cells, allMedia, activeCueIdx, playState, hold, blackout,
     masterBrightness, masterVolume, stageMode, selectedLayerIdx, selectedScreenIdx,
     inspectorTarget, selectedCell, screenLocked, snapEnabled, preview, panels,
-    tcMode, tcFps, tcGenStart, tcTxPower
+    tcMode, tcFps, tcGenStart, tcTxPower, soloLayerId, playbackSync
   });
   stateRef.current = {
     screens, layers, cues, cells, allMedia, activeCueIdx, playState, hold, blackout,
     masterBrightness, masterVolume, stageMode, selectedLayerIdx, selectedScreenIdx,
     inspectorTarget, selectedCell, screenLocked, snapEnabled, preview, panels,
-    tcMode, tcFps, tcGenStart, tcTxPower
+    tcMode, tcFps, tcGenStart, tcTxPower, soloLayerId, playbackSync
+  };
+
+  // Real Undo recorder (ignores transient elapsed playback ticks; debounced 250ms)
+  useEffect(() => {
+    if (isUndoingRef.current) {
+      isUndoingRef.current = false;
+      return;
+    }
+    const t = window.setTimeout(() => {
+      const cleanLayers = layers.map(({ elapsed: _e, ...rest }) => rest);
+      const cleanPages = pages.map((p) => ({
+        ...p,
+        cues: p.cues.map(({ elapsed: _e, ...rest }) => rest)
+      }));
+      const sig = JSON.stringify({ screens, cleanLayers, cleanPages, activePageIdx });
+      if (sig === lastUndoSnapRef.current) return;
+      if (lastUndoSnapRef.current) {
+        // Push previous snapshot onto stack (max 40)
+        try {
+          const prev = JSON.parse(lastUndoSnapRef.current);
+          undoStackRef.current.push({
+            screens: prev.screens,
+            layers: prev.cleanLayers.map((l: any) => ({ ...l, elapsed: 0 })),
+            pages: prev.cleanPages.map((p: any) => ({ ...p, cues: p.cues.map((c: any) => ({ ...c, elapsed: 0 })) })),
+            activePageIdx: prev.activePageIdx
+          });
+          if (undoStackRef.current.length > 40) undoStackRef.current.shift();
+        } catch { /* ignore */ }
+      }
+      lastUndoSnapRef.current = sig;
+    }, 250);
+    return () => window.clearTimeout(t);
+  }, [screens, layers, pages, activePageIdx]);
+
+  const performUndo = () => {
+    const snap = undoStackRef.current.pop();
+    if (!snap) return;
+    isUndoingRef.current = true;
+    const cleanLayers = snap.layers.map(({ elapsed: _e, ...rest }) => rest);
+    const cleanPages = snap.pages.map((p) => ({ ...p, cues: p.cues.map(({ elapsed: _e, ...rest }) => rest) }));
+    lastUndoSnapRef.current = JSON.stringify({ screens: snap.screens, cleanLayers, cleanPages, activePageIdx: snap.activePageIdx });
+    setScreens(snap.screens);
+    setLayers(snap.layers);
+    setPages(snap.pages);
+    setActivePageIdx(Math.min(snap.activePageIdx, Math.max(0, snap.pages.length - 1)));
+    setSelectedScreenIdx((idx) => Math.max(0, Math.min(idx, Math.max(0, snap.screens.length - 1))));
+    setSelectedLayerIdx((idx) => Math.max(0, Math.min(idx, Math.max(0, snap.layers.length - 1))));
   };
 
   const showToastMsg = (msg: string) => {
@@ -681,6 +738,7 @@ export const AppConsole: React.FC = () => {
       stageH,
       masterBrightness: st.masterBrightness,
       masterVolume: st.masterVolume,
+      playbackSync: st.playbackSync,
       activeCueId: activeCue?.id || '',
       activeCueEndAction: activeCue?.endAction || 'hold',
       screens: st.screens.map((s) => {
@@ -725,7 +783,7 @@ export const AppConsole: React.FC = () => {
   useEffect(() => {
     if (nativePort <= 0) return;
     sendNativeSceneSync();
-  }, [nativePort, screens, layers, cells, cues, allMedia, activeCueIdx, masterBrightness, masterVolume, displays]);
+  }, [nativePort, screens, layers, cells, cues, allMedia, activeCueIdx, masterBrightness, masterVolume, displays, playbackSync]);
 
   useEffect(() => {
     if (nativePort <= 0) return;
@@ -776,6 +834,8 @@ export const AppConsole: React.FC = () => {
     return {
       screens: st.screens,
       layers: st.layers,
+      soloLayerId: st.soloLayerId,
+      playbackSync: st.playbackSync,
       cells: st.cells,
       allMedia: st.allMedia,
       activeCueId: activeCue?.id || '',
@@ -845,20 +905,59 @@ export const AppConsole: React.FC = () => {
   };
 
   // ==================== TRANSPORT & CROSSFADE ====================
+  const triggerSingleCell = (lIdx: number, cIdx: number) => {
+    const st = stateRef.current;
+    const layer = st.layers[lIdx];
+    const targetCue = st.cues[cIdx];
+    if (!layer || !targetCue || layer.kind === 'label') return;
+    const cell = st.cells[`${layer.id}_${targetCue.id}`];
+    if (!cell || !cell.mediaId) return;
+    const media = st.allMedia.find((m) => m.id === cell.mediaId) || null;
+    if (!media) return;
+
+    setSoloLayerId(layer.id);
+    setActiveCueIdx(cIdx);
+    setCues((prev) => prev.map((c, i) => (i === cIdx ? { ...c, elapsed: 0 } : c)));
+    setLayers((prev) => prev.map((l) => ({ ...l, elapsed: 0 })));
+    transitionRef.current = null;
+
+    if (nativePortRef.current > 0) {
+      sendNativeSceneSync();
+      window.svpApi?.engineCmd?.({ cmd: 'trigger_cue', cueId: targetCue.id, fadeSec: 0, autoPlay: true, soloLayerId: layer.id });
+      setPlayState('playing');
+      return;
+    }
+
+    if (media.mediaUrl) {
+      const key = `${layer.id}::${media.mediaUrl}`;
+      syncActiveMediaUrls(new Set([key]), true);
+      seekMediaUrl(media.mediaUrl, 0, layer.id);
+    } else {
+      syncActiveMediaUrls(new Set(), true);
+    }
+    setPlayState('playing');
+  };
+
   const triggerCue = (cIdx: number, fromBackup = false) => {
     if (cIdx < 0 || cIdx >= stateRef.current.cues.length) return;
     const curActive = stateRef.current.activeCueIdx;
     const curPlay = stateRef.current.playState;
+    const wasSolo = !!stateRef.current.soloLayerId;
     const targetHasMedia = cueHasAnyMedia(cIdx);
     const targetCue = stateRef.current.cues[cIdx];
+    setSoloLayerId(null);
 
     // PURE NATIVE C++ ENGINE PATH (libmpv + OpenGL 3.3 Shared VRAM — ZERO Chromium <video>!)
     if (nativePortRef.current > 0) {
       sendNativeSceneSync();
-      if (curActive === cIdx) {
+      if (curActive === cIdx && !wasSolo) {
         if (!targetHasMedia) {
           window.svpApi?.engineCmd?.({ cmd: 'stop' });
           setPlayState('stopped');
+        } else if (curPlay === 'stopped') {
+          const fadeSec = Math.max(0, Number(targetCue?.fadeIn ?? 0.5));
+          window.svpApi?.engineCmd?.({ cmd: 'trigger_cue', cueId: targetCue?.id || '', fadeSec, autoPlay: true, soloLayerId: '' });
+          setPlayState('playing');
         } else {
           const next = curPlay === 'playing' ? 'paused' : 'playing';
           window.svpApi?.engineCmd?.({ cmd: next === 'playing' ? 'play' : 'pause' });
@@ -869,12 +968,12 @@ export const AppConsole: React.FC = () => {
         setCues((prev) => prev.map((c, i) => (i === cIdx ? { ...c, elapsed: 0 } : c)));
         setLayers((prev) => prev.map((l) => ({ ...l, elapsed: 0 })));
         if (!targetHasMedia) {
-          window.svpApi?.engineCmd?.({ cmd: 'trigger_cue', cueId: targetCue?.id || '', fadeSec: 0, autoPlay: false });
+          window.svpApi?.engineCmd?.({ cmd: 'trigger_cue', cueId: targetCue?.id || '', fadeSec: 0, autoPlay: false, soloLayerId: '' });
           window.svpApi?.engineCmd?.({ cmd: 'stop' });
           setPlayState('stopped');
         } else {
           const fadeSec = Math.max(0, Number(targetCue?.fadeIn ?? 0.5));
-          window.svpApi?.engineCmd?.({ cmd: 'trigger_cue', cueId: targetCue?.id || '', fadeSec, autoPlay: true });
+          window.svpApi?.engineCmd?.({ cmd: 'trigger_cue', cueId: targetCue?.id || '', fadeSec, autoPlay: true, soloLayerId: '' });
           setPlayState('playing');
         }
       }
@@ -884,7 +983,7 @@ export const AppConsole: React.FC = () => {
       return;
     }
 
-    if (curActive === cIdx) {
+    if (curActive === cIdx && !wasSolo) {
       if (!targetHasMedia) {
         pauseAllMediaPools(true);
         transitionRef.current = null;
@@ -935,6 +1034,7 @@ export const AppConsole: React.FC = () => {
   };
 
   const stopCue = (cIdx: number) => {
+    setSoloLayerId(null);
     if (cIdx === activeCueIdx) {
       setPlayState('stopped');
       transitionRef.current = null;
@@ -955,7 +1055,9 @@ export const AppConsole: React.FC = () => {
       if (nativePortRef.current > 0) {
         window.svpApi?.engineCmd?.({ cmd: 'reset' });
       } else {
-        pauseAllMediaPools(true);
+        const urls = getCueMediaUrls(cIdx);
+        urls.forEach((u) => seekMediaUrl(u, 0));
+        if (playState !== 'playing') pauseAllMediaPools(true);
       }
       setLayers((prev) => prev.map((l) => ({ ...l, elapsed: 0 })));
       if (playState === 'stopped') setPlayState('paused');
@@ -1298,8 +1400,30 @@ export const AppConsole: React.FC = () => {
     }
   };
 
-  // ==================== CLIPBOARD COPY / PASTE ====================
+  // ==================== SCREEN / LAYER DELETE & CLIPBOARD COPY / PASTE ====================
+  const deleteScreenByIdx = (sIdx: number) => {
+    if (sIdx < 0 || sIdx >= screens.length) return;
+    setScreens((prev) => prev.filter((_, i) => i !== sIdx));
+    setSelectedScreenIdx((prev) => Math.max(0, Math.min(prev, screens.length - 2)));
+  };
+
+  const deleteLayerByIdx = (lIdx: number) => {
+    const target = layers[lIdx];
+    if (!target) return;
+    if (target.kind === 'video' && layers.filter((x) => x.kind === 'video').length <= 1) return;
+    setLayers((prev) => prev.filter((_, i) => i !== lIdx));
+    setSelectedLayerIdx((prev) => Math.max(0, Math.min(prev, layers.length - 2)));
+  };
+
   const copySelection = () => {
+    if (inspectorTarget === 'screen' && screens[selectedScreenIdx]) {
+      clipboardScreenRef.current = JSON.parse(JSON.stringify(screens[selectedScreenIdx]));
+      return;
+    }
+    if (inspectorTarget === 'layer' && layers[selectedLayerIdx]) {
+      clipboardLayerRef.current = JSON.parse(JSON.stringify(layers[selectedLayerIdx]));
+      return;
+    }
     if (inspectorTarget === 'cue' && cues[selectedCueIdx]) {
       const cIdx = selectedCueIdx;
       const cueCells: Record<string, CellConfig> = {};
@@ -1313,6 +1437,44 @@ export const AppConsole: React.FC = () => {
   };
 
   const pasteSelection = () => {
+    if (inspectorTarget === 'screen' && clipboardScreenRef.current) {
+      const maxScreens = isMac ? 2 : 4;
+      if (screens.length >= maxScreens) return;
+      const src = JSON.parse(JSON.stringify(clipboardScreenRef.current)) as ScreenConfig;
+      const n = screens.length + 1;
+      const ns: ScreenConfig = {
+        ...src,
+        id: `scr_${Date.now()}`,
+        name: `Screen ${n}`,
+        x: src.x + src.w,
+        displayId: null,
+        outputLabel: '未指认输出'
+      };
+      setScreens((prev) => [...prev, ns]);
+      setSelectedScreenIdx(screens.length);
+      setStageMode('screen');
+      setInspectorTarget('screen');
+      return;
+    }
+    if (inspectorTarget === 'layer' && clipboardLayerRef.current) {
+      const src = JSON.parse(JSON.stringify(clipboardLayerRef.current)) as LayerConfig;
+      if (isMac && src.kind === 'video' && layers.filter((x) => x.kind === 'video').length >= 8) return;
+      if (isMac && src.kind === 'audio' && layers.filter((x) => x.kind === 'audio').length >= 2) return;
+      const count = layers.filter((x) => x.kind === src.kind).length + 1;
+      const nl: LayerConfig = {
+        ...src,
+        id: `${src.kind === 'audio' ? 'a' : src.kind === 'label' ? 'lb' : 'l'}_${Date.now()}`,
+        name: src.kind === 'audio' ? `Audio ${count}` : src.kind === 'label' ? `标签 ${count}` : `Layer ${count}`,
+        x: src.x + 60,
+        y: src.y + 60,
+        elapsed: 0
+      };
+      setLayers((prev) => [...prev, nl]);
+      setSelectedLayerIdx(layers.length);
+      setStageMode('layer');
+      setInspectorTarget('layer');
+      return;
+    }
     if (inspectorTarget === 'cue' && clipboardCueRef.current) {
       const pos = selectedCueIdx + 1;
       const n = cues.length + 1;
@@ -1345,22 +1507,44 @@ export const AppConsole: React.FC = () => {
         triggerCue(stateRef.current.activeCueIdx);
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'o') {
+        e.preventDefault();
+        handleToggleOutputs(!outputsActive);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        performUndo();
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') { e.preventDefault(); copySelection(); return; }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') { e.preventDefault(); pasteSelection(); return; }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); handleSaveProject(false); return; }
-      if (e.key === 'Delete' && selectedMediaIds.size > 0) {
-        const toDel = [...selectedMediaIds].filter((id) => userMedia.some((m) => m.id === id));
-        if (toDel.length) {
-          setUserMedia((prev) => prev.filter((m) => !toDel.includes(m.id)));
-          setSelectedMediaIds(new Set());
-          showToastMsg(`已删除 ${toDel.length} 个素材`);
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (selectedMediaIds.size > 0) {
+          const toDel = [...selectedMediaIds].filter((id) => userMedia.some((m) => m.id === id));
+          if (toDel.length) {
+            e.preventDefault();
+            setUserMedia((prev) => prev.filter((m) => !toDel.includes(m.id)));
+            setSelectedMediaIds(new Set());
+            return;
+          }
+        }
+        if (inspectorTarget === 'screen' && screens[selectedScreenIdx]) {
+          e.preventDefault();
+          deleteScreenByIdx(selectedScreenIdx);
+          return;
+        }
+        if (inspectorTarget === 'layer' && layers[selectedLayerIdx]) {
+          e.preventDefault();
+          deleteLayerByIdx(selectedLayerIdx);
+          return;
         }
       } else if (e.key === 'f' || e.key === 'F') {
         const l = layers[selectedLayerIdx];
         if (l && l.kind === 'video') {
           const sc = screens[0];
           setLayers((prev) => prev.map((it, idx) => idx === selectedLayerIdx ? { ...it, x: sc ? sc.x : 0, y: sc ? sc.y : 0, w: sc ? sc.w : 3840, h: sc ? sc.h : 2160 } : it));
-          showToastMsg(`${l.name} 已一键全屏`);
         }
       } else if (hotkeyArmed && /^[a-zA-Z0-9]$/.test(e.key)) {
         const idx = cues.findIndex((c) => c.hotkey === e.key.toUpperCase());
@@ -1417,7 +1601,7 @@ export const AppConsole: React.FC = () => {
         ctx.rotate((l.rotation * Math.PI) / 180);
         ctx.translate(-w / 2, -h / 2);
 
-        if (st.playState !== 'stopped' && cell && media) {
+        if (st.playState !== 'stopped' && cell && media && (!st.soloLayerId || l.id === st.soloLayerId)) {
           // Stage Preview is NEVER frozen by HOLD or blacked out by BLACKOUT; ONLY masterBrightness is global!
           renderLayerContent(ctx, l, cell, media, w, h, {
             playing: st.playState === 'playing',
@@ -1476,6 +1660,7 @@ export const AppConsole: React.FC = () => {
         let hitFallbackEof = false;
         st.layers.forEach((l) => {
           if (l.kind === 'label') return;
+          if (st.soloLayerId && l.id !== st.soloLayerId) return;
           const cell = st.cells[`${l.id}_${activeCue.id}`];
           const media = cell ? st.allMedia.find((m) => m.id === cell.mediaId) || null : null;
           if (media?.mediaUrl) {
@@ -1525,7 +1710,7 @@ export const AppConsole: React.FC = () => {
             }
           }
           syncActiveMediaUrls(activeUrls, !inFade);
-          syncMultiLayerPlayback(Array.from(activeUrls));
+          if (st.playbackSync) syncMultiLayerPlayback(Array.from(activeUrls));
           if (hitFallbackEof) {
             if (activeCue.endAction === 'next') {
               triggerCue((st.activeCueIdx + 1) % st.cues.length);
@@ -2201,7 +2386,7 @@ export const AppConsole: React.FC = () => {
     },
     {
       label: tr(lang, 'menu.edit'), items: [
-        { text: tr(lang, 'edit.undo'), fn: () => showToastMsg('撤销') },
+        { text: `${tr(lang, 'edit.undo')} (${isMac ? '⌘Z' : 'Ctrl+Z'})`, fn: performUndo },
         { text: tr(lang, 'edit.copy'), fn: copySelection },
         { text: tr(lang, 'edit.paste'), fn: pasteSelection }
       ]
@@ -2255,6 +2440,7 @@ export const AppConsole: React.FC = () => {
     },
     {
       label: tr(lang, 'menu.output'), items: [
+        { text: `启用 / 关闭输出 (${isMac ? '⌘⇧O' : 'Ctrl+Shift+O'})`, fn: () => handleToggleOutputs(!outputsActive) },
         { text: tr(lang, 'out.enable'), fn: () => handleToggleOutputs(true) },
         { text: tr(lang, 'out.disable'), fn: () => handleToggleOutputs(false) },
         { divider: true },
@@ -2289,7 +2475,7 @@ export const AppConsole: React.FC = () => {
       case 'file.import': handleImportMedia(); break;
       case 'file.importdir': handleImportFolder(); break;
       case 'file.close_save': handleCloseAndSaveProject(); break;
-      case 'edit.undo': showToastMsg('撤销'); break;
+      case 'edit.undo': performUndo(); break;
       case 'edit.copy': copySelection(); break;
       case 'edit.paste': pasteSelection(); break;
       case 'view.timecode':
@@ -2337,6 +2523,7 @@ export const AppConsole: React.FC = () => {
       case 'play.stop': stopCue(activeCueIdx); break;
       case 'tc.monitor': setTcMode('rx'); setShowTimecodeBar(true); break;
       case 'tc.ltc': setTcMode('cue_tx'); setShowTimecodeBar(true); break;
+      case 'out.toggle': handleToggleOutputs(!outputsActive); break;
       case 'out.enable': handleToggleOutputs(true); break;
       case 'out.disable': handleToggleOutputs(false); break;
       case 'out.cap_screen': handleExportScreenScreenshot(); break;
@@ -2533,14 +2720,21 @@ export const AppConsole: React.FC = () => {
     <div className="flex flex-col h-screen w-screen overflow-hidden" onClick={() => { setOpenMenu(null); setCdPopoverOpen(false); setTcPopoverOpen(false); setCtxMenu(null); }}>
 
       {/* UNIFIED SINGLE FRAMELESS TOP BAR (Windows: 2-row with menu bar; macOS: sleek 1-row since menus live in macOS System Bar!) */}
-      <header className={`${isMac ? 'h-[54px] pl-20' : 'h-[80px]'} shrink-0 border-b px-4 flex items-center justify-between relative z-30 app-drag`} style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
-        <div className={`flex ${isMac ? 'items-center' : 'flex-col justify-between h-full py-2'} shrink-0 z-10 app-no-drag`}>
+      <header
+        onDoubleClick={(e) => {
+          const el = e.target as HTMLElement | null;
+          if (el?.closest('button, input, select, .app-no-drag')) return;
+          window.svpApi?.winMaximize();
+        }}
+        className={`${isMac ? 'h-[54px] pl-20' : 'h-[80px]'} shrink-0 border-b px-4 flex items-center justify-between relative z-30 app-drag`}
+        style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
+        <div className={`flex ${isMac ? 'items-center' : 'flex-col justify-between h-full py-2'} shrink-0 z-10`}>
           <div className="flex items-center gap-2.5">
-            <img src={logoImg} alt="SVP" className="w-7 h-7 rounded object-contain" />
+            <img src={logoImg} alt="SVP" className="w-7 h-7 rounded object-contain pointer-events-none" />
             <span className="text-[15px] font-bold tracking-wide" style={{ color: 'var(--text-primary)' }}>Stage Visual Player</span>
           </div>
           {!isMac && (
-            <nav className="flex items-center gap-1.5 relative">
+            <nav className="flex items-center gap-1.5 relative app-no-drag">
               {menus.map((m) => (
                 <div key={m.label} className="relative">
                   <button
@@ -2897,14 +3091,16 @@ export const AppConsole: React.FC = () => {
                     <div className="min-w-0 flex-1 flex flex-col justify-between gap-0.5">
                       <div className="flex items-center justify-between gap-1">
                         <span className="text-[11.5px] font-semibold truncate" style={{ color: 'var(--text-primary)' }} title={m.name}>{m.name}</span>
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setPreview((p) => (p.mode === 'media' && p.mediaId === m.id ? { ...p, mode: 'idle', mediaId: '' } : { ...p, mode: 'media', mediaId: m.id, layerIdx: -1, cueIdx: -1 }));
-                          }}
-                          className="text-[11px] px-1 rounded hover:bg-white/10 shrink-0"
-                          style={{ color: isPvw ? 'var(--accent)' : 'var(--text-muted)' }}
-                          title="预监此素材">👁</button>
+                        {!isMac && (
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setPreview((p) => (p.mode === 'media' && p.mediaId === m.id ? { ...p, mode: 'idle', mediaId: '' } : { ...p, mode: 'media', mediaId: m.id, layerIdx: -1, cueIdx: -1 }));
+                            }}
+                            className="text-[11px] px-1 rounded hover:bg-white/10 shrink-0"
+                            style={{ color: isPvw ? 'var(--accent)' : 'var(--text-muted)' }}
+                            title="预监此素材">👁</button>
+                        )}
                       </div>
                       <div className="mono text-[9.5px] flex items-center gap-1.5 flex-wrap leading-tight" style={{ color: 'var(--text-secondary)' }}>
                         {m.type !== 'audio' && <span>{m.res}</span>}
@@ -2992,14 +3188,16 @@ export const AppConsole: React.FC = () => {
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-1">
                             <span className="text-[11px] font-medium truncate">{m.name}</span>
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setPreview((p) => (p.mode === 'media' && p.mediaId === m.id ? { ...p, mode: 'idle', mediaId: '' } : { ...p, mode: 'media', mediaId: m.id, layerIdx: -1, cueIdx: -1 }));
-                              }}
-                              className="text-[11px] px-1 rounded hover:bg-white/10 shrink-0"
-                              style={{ color: isPvw ? 'var(--accent)' : 'var(--text-muted)' }}
-                              title="预监此素材">👁</button>
+                            {!isMac && (
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setPreview((p) => (p.mode === 'media' && p.mediaId === m.id ? { ...p, mode: 'idle', mediaId: '' } : { ...p, mode: 'media', mediaId: m.id, layerIdx: -1, cueIdx: -1 }));
+                                }}
+                                className="text-[11px] px-1 rounded hover:bg-white/10 shrink-0"
+                                style={{ color: isPvw ? 'var(--accent)' : 'var(--text-muted)' }}
+                                title="预监此素材">👁</button>
+                            )}
                           </div>
                           <div className="mono text-[9px] flex justify-between mt-0.5" style={{ color: 'var(--text-muted)' }}>
                             <span>{m.res}</span><span>{m.duration > 0 ? fmtMS(m.duration) : '静帧'}</span>
@@ -3027,6 +3225,9 @@ export const AppConsole: React.FC = () => {
                   <button onClick={() => setStageMode('layer')} className="px-3.5 py-1 rounded text-[13px] font-semibold" style={stageMode === 'layer' ? { background: 'var(--accent-solid)', color: '#fff' } : { color: 'var(--text-secondary)' }}>Layer</button>
                 </div>
                 <button onClick={addScreen} className="px-3 py-1 text-[13px] font-semibold pro-btn">+ 屏幕</button>
+                {screens.length > 0 && (
+                  <button onClick={() => deleteScreenByIdx(selectedScreenIdx)} className="px-2.5 py-1 text-[12px] font-semibold pro-btn text-rose-400 hover:text-rose-300">- 删除屏幕</button>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 {stageMode === 'screen' && (
@@ -3210,14 +3411,16 @@ export const AppConsole: React.FC = () => {
                               <span className="text-[12.5px] font-bold truncate" style={{ color: 'var(--text-primary)' }}>{cue.title}</span>
                               <div className="flex items-center gap-1 shrink-0">
                                 {cue.ltcEnabled && <span className="mono text-[8px] px-1 rounded shrink-0" style={{ background: 'rgba(34,197,94,0.18)', color: 'var(--ok)' }}>TC</span>}
-                                <button
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setPreview((p) => (p.mode === 'cue' && p.cueIdx === cIdx ? { ...p, mode: 'idle', cueIdx: -1 } : { ...p, mode: 'cue', cueIdx: cIdx, layerIdx: -1, mediaId: '' }));
-                                  }}
-                                  className="px-1 rounded hover:bg-white/10 text-[11px]"
-                                  style={{ color: isPvwCue ? 'var(--accent)' : 'var(--text-muted)' }}
-                                  title="预监整组 Cue">👁</button>
+                                {!isMac && (
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setPreview((p) => (p.mode === 'cue' && p.cueIdx === cIdx ? { ...p, mode: 'idle', cueIdx: -1 } : { ...p, mode: 'cue', cueIdx: cIdx, layerIdx: -1, mediaId: '' }));
+                                    }}
+                                    className="px-1 rounded hover:bg-white/10 text-[11px]"
+                                    style={{ color: isPvwCue ? 'var(--accent)' : 'var(--text-muted)' }}
+                                    title="预监整组 Cue">👁</button>
+                                )}
                                 {cue.hotkey && <span className="mono text-[9.5px] px-1 rounded border" style={{ borderColor: 'var(--border-strong)', color: 'var(--text-secondary)' }}>{cue.hotkey}</span>}
                               </div>
                             </div>
@@ -3414,7 +3617,7 @@ export const AppConsole: React.FC = () => {
                                   onClick={() => {
                                     setInspectorTarget('cell'); setSelectedCell({ layerIdx: lIdx, cueIdx: cIdx }); setSelectedLayerIdx(lIdx);
                                   }}
-                                  onDoubleClick={() => triggerCue(cIdx)}
+                                  onDoubleClick={() => triggerSingleCell(lIdx, cIdx)}
                                   onContextMenu={(e) => {
                                     e.preventDefault(); e.stopPropagation();
                                     setSelectedCell({ layerIdx: lIdx, cueIdx: cIdx }); setInspectorTarget('cell');
@@ -3432,16 +3635,18 @@ export const AppConsole: React.FC = () => {
                                           <span className="w-1.5 h-3.5 rounded-sm shrink-0" style={{ background: media.colorA || media.params?.color || 'var(--accent)' }} />
                                           <span className="text-[11.5px] font-semibold truncate">{media.name}</span>
                                         </div>
-                                        <button
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            setPreview((p) => (p.mode === 'media' && p.layerIdx === lIdx && p.cueIdx === cIdx
-                                              ? { ...p, mode: 'idle', mediaId: '', layerIdx: -1, cueIdx: -1 }
-                                              : { ...p, mode: 'media', layerIdx: lIdx, cueIdx: cIdx, mediaId: cell.mediaId }));
-                                          }}
-                                          className="px-0.5 rounded hover:bg-white/10 text-[10px] shrink-0"
-                                          style={{ color: isPvwCell ? 'var(--accent)' : 'var(--text-muted)' }}
-                                          title="预监此单元格">👁</button>
+                                        {!isMac && (
+                                          <button
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setPreview((p) => (p.mode === 'media' && p.layerIdx === lIdx && p.cueIdx === cIdx
+                                                ? { ...p, mode: 'idle', mediaId: '', layerIdx: -1, cueIdx: -1 }
+                                                : { ...p, mode: 'media', layerIdx: lIdx, cueIdx: cIdx, mediaId: cell.mediaId }));
+                                            }}
+                                            className="px-0.5 rounded hover:bg-white/10 text-[10px] shrink-0"
+                                            style={{ color: isPvwCell ? 'var(--accent)' : 'var(--text-muted)' }}
+                                            title="预监此单元格">👁</button>
+                                        )}
                                       </div>
                                       <div className="flex items-center justify-between mono text-[10px]">
                                         <span className="text-[9px]" style={{ color: 'var(--text-muted)' }}>{media.codec}</span>
@@ -3700,6 +3905,7 @@ export const AppConsole: React.FC = () => {
                             <button onClick={() => toggleAcc('sColor')} className="w-full px-3 py-2 flex items-center justify-between text-[11px] font-semibold"><span>颜色调整</span><span>{acc.sColor ? '▾' : '▸'}</span></button>
                             {acc.sColor && <div className="p-2.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>{renderColorSection(sc.color, (next) => updateSc({ color: next }))}</div>}
                           </div>
+                          <button onClick={() => deleteScreenByIdx(selectedScreenIdx)} className="w-full py-1.5 rounded border text-[11px] font-semibold text-rose-400 hover:bg-rose-500/15" style={{ borderColor: 'rgba(244,63,94,0.35)' }}>删除当前屏幕</button>
                         </div>
                       );
                     })()}
@@ -4044,7 +4250,7 @@ export const AppConsole: React.FC = () => {
                         const nInfo = nativePortRef.current > 0 ? nativeTelemetryRef.current.layers[l.id] : null;
                         const realInfo = nInfo && nInfo.hasMedia
                           ? { currentTime: nInfo.t, duration: nInfo.d }
-                          : (m?.mediaUrl ? getMediaPlaybackInfo(m.mediaUrl) : null);
+                          : (m?.mediaUrl ? getMediaPlaybackInfo(m.mediaUrl, l.id) : null);
                         const maxDur = Math.max(1, realInfo?.duration || m?.duration || activeCue.duration || 60);
                         const curPos = Math.min(maxDur, realInfo ? realInfo.currentTime : l.elapsed);
                         return (
@@ -4202,6 +4408,12 @@ export const AppConsole: React.FC = () => {
                   <button onClick={() => { setLayers((p) => p.map((l, i) => (i === selectedLayerIdx ? { ...l, locked: !l.locked } : l))); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20 flex items-center gap-2">
                     <span className="w-3 text-center" style={{ color: 'var(--warn)' }}>{curLayer.locked ? '✓' : ''}</span><span>锁定当前 {curLayer.name}</span>
                   </button>
+                )}
+                {screens[selectedScreenIdx] && (
+                  <>
+                    <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
+                    <button onClick={() => { deleteScreenByIdx(selectedScreenIdx); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left text-rose-400 hover:bg-rose-500/20">删除当前屏幕 ({screens[selectedScreenIdx].name})</button>
+                  </>
                 )}
               </>
             );

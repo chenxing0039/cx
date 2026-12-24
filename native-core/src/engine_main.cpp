@@ -249,6 +249,8 @@ int main() {
   std::map<std::string, CellConfig> cellMap;
   std::string activeCueId;
   std::string activeCueEndAction = "hold";
+  std::string soloLayerId; // When non-empty, only this layer plays (single-cell double-click solo)
+  bool playbackSync = true;
   std::string playState = "stopped"; // "playing" | "paused" | "stopped"
   bool outputsEnabled = false;
   bool hold = false;
@@ -290,6 +292,11 @@ int main() {
 
     for (auto& lp : layers) {
       if (!lp) continue;
+      if (!soloLayerId.empty() && lp->params.id != soloLayerId) {
+        lp->unload();
+        lp->activeMediaId.clear();
+        continue;
+      }
       std::string ck = lp->params.id + "_" + cueId;
       auto cit = cellMap.find(ck);
       if (cit == cellMap.end() || cit->second.mediaId.empty()) {
@@ -498,6 +505,9 @@ int main() {
           layers = std::move(ordered);
         }
 
+        if (cmd.contains("playbackSync") && cmd["playbackSync"].is_boolean()) {
+          playbackSync = cmd["playbackSync"].get<bool>();
+        }
         if (cmd.contains("activeCueEndAction") && cmd["activeCueEndAction"].is_string()) {
           activeCueEndAction = cmd["activeCueEndAction"];
         }
@@ -512,6 +522,7 @@ int main() {
         std::string cid = cmd.value("cueId", "");
         float fadeSec = cmd.value("fadeSec", 0.5f);
         bool autoPlay = cmd.value("autoPlay", true);
+        soloLayerId = cmd.value("soloLayerId", "");
         applyCueToLayers(cid, fadeSec, autoPlay, true);
       } else if (op == "play") {
         if (playState == "stopped" && !activeCueId.empty()) {
@@ -525,7 +536,13 @@ int main() {
         for (auto& lp : layers) if (lp && lp->hasMedia()) lp->setPaused(true);
       } else if (op == "stop") {
         playState = "stopped";
-        for (auto& lp : layers) if (lp && lp->hasMedia()) lp->stopAndReset();
+        soloLayerId.clear();
+        for (auto& lp : layers) {
+          if (lp) {
+            lp->unload();
+            lp->activeMediaId.clear();
+          }
+        }
       } else if (op == "reset") {
         bool wasPlaying = (playState == "playing");
         for (auto& lp : layers) {
@@ -637,12 +654,14 @@ int main() {
         }
       }
 
-      renderSlots.push_back({ lp.get(), cell, media });
+      if (soloLayerId.empty() || lp->params.id == soloLayerId) {
+        renderSlots.push_back({ lp.get(), cell, media });
+      }
     }
 
-    // Multi-layer drift-correction sync so 4+ simultaneous video windows stay frame-locked!
+    // Multi-layer drift-correction sync ONLY when playbackSync is enabled!
     static double lastSyncCheck = 0.0;
-    if (playState == "playing" && !hold && (now - lastSyncCheck) >= 0.35) {
+    if (playbackSync && playState == "playing" && !hold && (now - lastSyncCheck) >= 0.35) {
       lastSyncCheck = now;
       double refTime = -1.0;
       float refSpeed = 1.0f;
@@ -678,11 +697,19 @@ int main() {
     static double patternTimeSec = 0.0;
     if (playState == "playing" && !hold) patternTimeSec += dt;
     else if (playState == "stopped") patternTimeSec = 0.0;
-    compositor.renderStage(renderSlots, patternRenderer, masterBrightness, static_cast<float>(patternTimeSec), static_cast<float>(now));
 
-    // 4. Present uncompressed shared VRAM texture to ALL physical extended outputs (0ms sync, DwmFlush tear-free!)
+    static const std::vector<RenderLayerSlot> kEmptySlots;
+    compositor.renderStage(
+      playState == "stopped" ? kEmptySlots : renderSlots,
+      patternRenderer,
+      masterBrightness,
+      static_cast<float>(patternTimeSec),
+      static_cast<float>(now)
+    );
+
+    // 4. Present uncompressed shared VRAM texture to ALL physical extended outputs (pure black when stopped!)
     GLuint outTex = hold ? compositor.holdTexture() : compositor.liveTexture();
-    outputs.presentAll(hiddenWin, outTex, compositor.logicalWidth(), compositor.logicalHeight(), screens, blackout);
+    outputs.presentAll(hiddenWin, outTex, compositor.logicalWidth(), compositor.logicalHeight(), screens, blackout || playState == "stopped");
 
     // 5. Feed lightweight ~30fps GPU-downscaled preview frames to localhost MJPEG ONLY if UI is connected
     if (now - lastPreviewSubmit >= 0.033) {

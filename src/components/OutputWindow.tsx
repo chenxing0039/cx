@@ -14,6 +14,8 @@ interface OutputPayload {
   blackout: boolean;
   masterBrightness: number;
   masterVolume: number;
+  soloLayerId?: string | null;
+  playbackSync?: boolean;
   mediaTimes?: Record<string, number>;
   forceSeek?: boolean;
   transition?: { fromCueId: string; toCueId: string; startEpochMs: number; durationMs: number } | null;
@@ -66,6 +68,8 @@ export const OutputWindow: React.FC<{ screenId: string }> = ({ screenId }) => {
             masterVolume: st.masterVolume,
             ts,
             phaseSec: patternPhaseSec,
+            soloLayerId: st.soloLayerId,
+            playbackSync: st.playbackSync,
             transition: st.transition
           });
         }

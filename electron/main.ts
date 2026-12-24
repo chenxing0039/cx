@@ -266,6 +266,7 @@ function createMainWindow() {
       {
         label: '输出',
         submenu: [
+          { label: '启用 / 关闭输出', accelerator: 'CmdOrCtrl+Shift+O', click: () => sendAct('out.toggle') },
           { label: '启用输出', click: () => sendAct('out.enable') },
           { label: '关闭输出', click: () => sendAct('out.disable') },
           { type: 'separator' },
