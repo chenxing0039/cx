@@ -318,6 +318,7 @@ int main() {
 
   bool previewActive = false;
   std::string previewMediaId;
+  std::string previewQuality = "half"; // "full" | "half" | "quarter"
 
   ReadbackFbo stageReadback;
   ReadbackFbo pvwReadback;
@@ -735,6 +736,13 @@ int main() {
         backup.configure(static_cast<BackupRole>(cmd.value("role", 0)), cmd.value("ip", "192.168.10.22"), cmd.value("port", 9420));
       } else if (op == "backup_send") {
         backup.sendCommand({ cmd.value("action", ""), cmd.value("pageIndex", 0), cmd.value("cueIndex", 0), cmd.value("flag", 0) });
+      } else if (op == "preview_quality") {
+        std::string q = cmd.value("quality", "half");
+        if (q == "full" || q == "half" || q == "quarter") {
+          previewQuality = q;
+          int jpgQ = (q == "full") ? 95 : (q == "quarter" ? 68 : 82);
+          previewServer.setStageJpegQuality(jpgQ);
+        }
       }
     }
 
@@ -919,12 +927,17 @@ int main() {
       static_cast<float>(now)
     );
 
-    // 4. Kick off ~30fps FULL-CLARITY preview DMA via ZERO-STALL async PBO readback while hiddenWin is current
-    if (now - lastPreviewSubmit >= 0.033) {
+    // 4. Kick off adaptive preview DMA via ZERO-STALL async PBO readback while hiddenWin is current
+    // Physical extended outputs NEVER use this — they always render 100% native full-resolution VRAM textures!
+    double previewInterval = (previewQuality == "full") ? 0.033 : (previewQuality == "quarter" ? 0.067 : 0.042);
+    if (now - lastPreviewSubmit >= previewInterval) {
       lastPreviewSubmit = now;
       if (previewServer.hasStageClients()) {
-        int pw = std::clamp(compositor.width(), 1280, 2560);
-        int ph = std::max(360, static_cast<int>(std::round(pw * (static_cast<double>(compositor.height()) / std::max(1, compositor.width())))));
+        int maxW = (previewQuality == "full") ? 2560 : (previewQuality == "quarter" ? 640 : 1280);
+        int minW = (previewQuality == "full") ? 1280 : (previewQuality == "quarter" ? 320 : 640);
+        int minH = (previewQuality == "full") ? 360 : (previewQuality == "quarter" ? 180 : 270);
+        int pw = std::clamp(compositor.width(), minW, maxW);
+        int ph = std::max(minH, static_cast<int>(std::round(pw * (static_cast<double>(compositor.height()) / std::max(1, compositor.width())))));
         stageReadback.ensure(pw, ph);
         gl::glBindFramebuffer(GL_READ_FRAMEBUFFER, stageSrcFbo);
         gl::glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, compositor.liveTexture(), 0);

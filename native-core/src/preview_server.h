@@ -26,6 +26,7 @@ public:
   // Feed raw RGB24 pixels (top-down) from GPU preview FBO; JPEG encoding runs on a background thread
   void submitStageRgb(const uint8_t* rgb, int w, int h);
   void submitPreviewRgb(const uint8_t* rgb, int w, int h);
+  void setStageJpegQuality(int q) { stageJpegQuality_.store(q < 40 ? 40 : (q > 98 ? 98 : q)); }
 
 private:
   void acceptLoop();
@@ -33,6 +34,7 @@ private:
   void encodeLoop();
 
   std::atomic<bool> running_{ false };
+  std::atomic<int> stageJpegQuality_{ 82 };
   int port_ = 0;
   uintptr_t listenSock_ = ~uintptr_t(0);
   std::thread acceptThread_;

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import logoImg from '../../assets/icon.png';
 import { tr } from '../i18n';
 import {
@@ -400,6 +400,24 @@ export const AppConsole: React.FC = () => {
   const clipboardLayerRef = useRef<LayerConfig | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ kind: 'media' | 'folder' | 'mediaBlank' | 'cue' | 'cell' | 'layer' | 'stageScreen' | 'stageLayer'; x: number; y: number; id?: string; lIdx?: number; cIdx?: number; sIdx?: number } | null>(null);
   const [layerInsertSubOpen, setLayerInsertSubOpen] = useState(false);
+  const ctxMenuRef = useRef<HTMLDivElement | null>(null);
+  const [ctxMenuPos, setCtxMenuPos] = useState<{ left: number; top: number }>({ left: 8, top: 8 });
+
+  useLayoutEffect(() => {
+    if (!ctxMenu) return;
+    const el = ctxMenuRef.current;
+    const w = el ? el.offsetWidth : 210;
+    const h = el ? el.offsetHeight : 320;
+    const pad = 8;
+    const maxLeft = Math.max(pad, window.innerWidth - (ctxMenu.kind === 'layer' ? w + 196 : w) - pad);
+    const left = Math.max(pad, Math.min(ctxMenu.x, maxLeft));
+    // If menu would overflow bottom, flip upward or clamp cleanly inside viewport
+    let top = ctxMenu.y;
+    if (top + h > window.innerHeight - pad) {
+      top = Math.max(pad, window.innerHeight - h - pad);
+    }
+    setCtxMenuPos({ left, top });
+  }, [ctxMenu]);
 
   // Timecode & MIDI (Real SMPTE LTC Generator + Real LTC Audio Input Receiver)
   const ltcGenRef = useRef<LtcAudioGenerator | null>(null);
@@ -430,6 +448,13 @@ export const AppConsole: React.FC = () => {
 
   // Pure Native C++ Engine (svp-engine.exe + libmpv + OpenGL 3.3 Shared VRAM)
   const [nativePort, setNativePort] = useState<number>(0);
+  const [stagePreviewQuality, setStagePreviewQuality] = useState<'full' | 'half' | 'quarter'>(() => {
+    try {
+      const saved = localStorage.getItem('svp_stage_preview_quality');
+      if (saved === 'full' || saved === 'half' || saved === 'quarter') return saved;
+    } catch { /* ignore */ }
+    return 'half';
+  });
   const [nativeAudioDevices, setNativeAudioDevices] = useState<Array<{ name: string; description: string }>>([]);
   const [selectedAudioDevice, setSelectedAudioDevice] = useState<string>('auto');
   const [selectedMidiIdx, setSelectedMidiIdx] = useState<number>(-1);
@@ -860,6 +885,12 @@ export const AppConsole: React.FC = () => {
   }, [nativePort, blackout]);
 
   useEffect(() => {
+    try { localStorage.setItem('svp_stage_preview_quality', stagePreviewQuality); } catch { /* ignore */ }
+    if (nativePort <= 0) return;
+    window.svpApi?.engineCmd?.({ cmd: 'preview_quality', quality: stagePreviewQuality });
+  }, [nativePort, stagePreviewQuality]);
+
+  useEffect(() => {
     if (nativePort <= 0) return;
     if (preview.mode === 'idle') {
       window.svpApi?.engineCmd?.({ cmd: 'preview', active: false, mediaId: '' });
@@ -1172,6 +1203,64 @@ export const AppConsole: React.FC = () => {
     setCues((prev) => prev.map((c, i) => (i === cIdx ? { ...c, elapsed: 0 } : c)));
     if (backupRole === 'master') window.svpApi?.sendBackupPacket({ type: 'stop' });
   };
+
+  // Delete cell media cleanly (supports video & audio layers, AND deleting while currently playing!)
+  const deleteCellAt = (lIdx: number, cIdx: number) => {
+    const st = stateRef.current;
+    const l = st.layers[lIdx];
+    const c = st.cues[cIdx];
+    if (!l || !c || l.kind === 'label') return;
+    const k = `${l.id}_${c.id}`;
+    if (!st.cells[k]) return;
+
+    const wasThisLayerActive = st.playState !== 'stopped' && st.layerActiveCues[l.id] === c.id;
+    setCells((p) => { const n = { ...p }; delete n[k]; return n; });
+
+    if (wasThisLayerActive) {
+      const nextMap = { ...st.layerActiveCues };
+      delete nextMap[l.id];
+      stateRef.current.layerActiveCues = nextMap;
+      setLayerActiveCues(nextMap);
+      setLayers((prev) => prev.map((item, idx) => (idx === lIdx ? { ...item, elapsed: 0 } : item)));
+      const anyLeft = Object.keys(nextMap).length > 0;
+      if (nativePortRef.current > 0) {
+        if (anyLeft) {
+          window.svpApi?.engineCmd?.({ cmd: 'trigger_cell', layerId: l.id, cueId: '', autoPlay: false });
+        } else {
+          window.svpApi?.engineCmd?.({ cmd: 'stop' });
+          setPlayState('stopped');
+        }
+      } else if (!anyLeft) {
+        pauseAllMediaPools(true);
+        setPlayState('stopped');
+      }
+    }
+  };
+
+  // Reset all non-active RunShow cell progress bars & timers immediately when switching Cues or stopping
+  useEffect(() => {
+    layers.forEach((layer, lIdx) => {
+      if (layer.kind === 'label') return;
+      const activeCid = playState === 'stopped' ? '' : (layerActiveCues[layer.id] || '');
+      cues.forEach((cue, cIdx) => {
+        if (cue.id === activeCid) return;
+        const cell = cells[`${layer.id}_${cue.id}`];
+        if (!cell) return;
+        const media = allMedia.find((m) => m.id === cell.mediaId);
+        const rawDur = (media && media.duration > 0) ? media.duration : Math.max(1, (cell.outPoint - cell.inPoint) || cue.duration);
+        const trimIn = Math.max(0, cell.inPoint || 0);
+        const trimOut = (cell.outPoint && cell.outPoint > trimIn + 0.1 && (rawDur <= 0 || cell.outPoint < rawDur)) ? cell.outPoint : rawDur;
+        const cellDur = Math.max(0, trimOut - trimIn);
+        const tEl = document.getElementById(`cell_t_${lIdx}_${cIdx}`);
+        const bEl = document.getElementById(`cell_b_${lIdx}_${cIdx}`);
+        if (tEl) tEl.textContent = fmtMS(cellDur);
+        if (bEl) {
+          bEl.style.width = '0%';
+          bEl.style.background = 'var(--accent)';
+        }
+      });
+    });
+  }, [layerActiveCues, playState, activePageIdx, layers, cues, cells, allMedia]);
 
   const resetCue = (cIdx: number) => {
     setCues((prev) => prev.map((c, i) => (i === cIdx ? { ...c, elapsed: 0 } : c)));
@@ -1637,6 +1726,11 @@ export const AppConsole: React.FC = () => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') { e.preventDefault(); pasteSelection(); return; }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); handleSaveProject(false); return; }
       if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (inspectorTarget === 'cell' && getCell(selectedCell.layerIdx, selectedCell.cueIdx)) {
+          e.preventDefault();
+          deleteCellAt(selectedCell.layerIdx, selectedCell.cueIdx);
+          return;
+        }
         if (selectedMediaIds.size > 0) {
           const toDel = [...selectedMediaIds].filter((id) => userMedia.some((m) => m.id === id));
           if (toDel.length) {
@@ -4177,6 +4271,7 @@ export const AppConsole: React.FC = () => {
                                     setSelectedCell({ layerIdx: lIdx, cueIdx: cIdx }); setInspectorTarget('cell');
                                   }}
                                   onClick={() => {
+                                    setSelectedMediaIds(new Set());
                                     setInspectorTarget('cell'); setSelectedCell({ layerIdx: lIdx, cueIdx: cIdx }); setSelectedLayerIdx(lIdx);
                                   }}
                                   onDoubleClick={() => triggerSingleCell(lIdx, cIdx)}
@@ -4282,9 +4377,7 @@ export const AppConsole: React.FC = () => {
                   <button onClick={() => deleteCueAt(selectedCueIdx)} className="px-1.5 py-0.5 text-[11px] pro-btn border-l-0 rounded-l-none">-</button>
                 </div>
                 <button onClick={() => {
-                  if (isCellPlaying(selectedCell.layerIdx, selectedCell.cueIdx)) return;
-                  const k = cellKey(selectedCell.layerIdx, selectedCell.cueIdx);
-                  setCells((p) => { const n = { ...p }; delete n[k]; return n; });
+                  deleteCellAt(selectedCell.layerIdx, selectedCell.cueIdx);
                 }} className="px-2 py-0.5 text-[11px] pro-btn">清空单元格</button>
               </div>
               <div className="mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
@@ -4956,11 +5049,12 @@ export const AppConsole: React.FC = () => {
       {/* CONTEXT MENUS */}
       {ctxMenu && (
         <div
+          ref={ctxMenuRef}
           onClick={(e) => e.stopPropagation()}
-          className={`fixed z-50 w-52 border rounded shadow-2xl py-1 text-xs ${ctxMenu.kind === 'layer' ? 'overflow-visible' : 'max-h-[85vh] overflow-y-auto'}`}
+          className={`fixed z-50 w-52 border rounded shadow-2xl py-1 text-xs ${ctxMenu.kind === 'layer' ? 'overflow-visible' : 'max-h-[calc(100vh-16px)] overflow-y-auto'}`}
           style={{
-            left: Math.max(8, Math.min(ctxMenu.x, window.innerWidth - (ctxMenu.kind === 'layer' ? 420 : 224))),
-            top: Math.max(8, Math.min(ctxMenu.y, window.innerHeight - (ctxMenu.kind === 'cell' ? 370 : ctxMenu.kind === 'layer' ? 360 : 240))),
+            left: ctxMenuPos.left,
+            top: ctxMenuPos.top,
             background: 'var(--bg-panel)',
             borderColor: 'var(--border-strong)'
           }}>
@@ -5119,10 +5213,10 @@ export const AppConsole: React.FC = () => {
                       className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20 disabled:opacity-40">粘贴属性</button>
                   </>
                 )}
-                {cell && !isPlayingThis && (
+                {cell && (
                   <>
                     <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
-                    <button onClick={() => { setCells((p) => { const n = { ...p }; delete n[k]; return n; }); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left text-rose-400 hover:bg-rose-500/20 flex items-center justify-between"><span>删除</span><span className="mono text-[10px]">Del</span></button>
+                    <button onClick={() => { deleteCellAt(lIdx, cIdx); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left text-rose-400 hover:bg-rose-500/20 flex items-center justify-between"><span>删除</span><span className="mono text-[10px]">Del</span></button>
                   </>
                 )}
               </>
@@ -5268,6 +5362,21 @@ export const AppConsole: React.FC = () => {
                     <span className="w-3 text-center" style={{ color: 'var(--warn)' }}>{curLayer.locked ? '✓' : ''}</span><span>锁定当前 {curLayer.name}</span>
                   </button>
                 )}
+                <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
+                <div className="px-3 py-1 text-[10px] font-semibold tracking-wide" style={{ color: 'var(--text-muted)' }}>预览画质（仅预览，不影响输出）</div>
+                {([
+                  ['full', 'Full · 原画 1:1'],
+                  ['half', '1/2 · 均衡高清'],
+                  ['quarter', '1/4 · 性能流畅']
+                ] as const).map(([qVal, qLabel]) => (
+                  <button
+                    key={qVal}
+                    onClick={() => { setStagePreviewQuality(qVal); showToastMsg(`舞台预览画质已切换：${qLabel}`); setCtxMenu(null); }}
+                    className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20 flex items-center gap-2">
+                    <span className="w-3 text-center font-bold" style={{ color: 'var(--accent)' }}>{stagePreviewQuality === qVal ? '✓' : ''}</span>
+                    <span>{qLabel}</span>
+                  </button>
+                ))}
                 {screens[selectedScreenIdx] && (
                   <>
                     <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
