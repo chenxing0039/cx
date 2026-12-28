@@ -402,7 +402,9 @@ int main() {
     lastTime = now;
     fpsSmooth = fpsSmooth * 0.9 + (1.0 / dt) * 0.1;
 
-    // 1. Process incoming JSON-RPC commands
+    // 1. Process incoming JSON-RPC commands (coalesce rapid seek commands so 4+ layers never stall on scrubber drag!)
+    struct PendingSeek { double t = 0.0; bool fast = false; };
+    std::unordered_map<std::string, PendingSeek> pendingSeeks;
     while (true) {
       json cmd;
       {
@@ -507,6 +509,8 @@ int main() {
             if (jc.contains("crop")) parseEdge4(jc["crop"], c.crop);
             if (jc.contains("feather")) parseEdge4(jc["feather"], c.feather);
             c.featherAlpha = jc.value("featherAlpha", false);
+            c.flipH = jc.value("flipH", false);
+            c.flipV = jc.value("flipV", false);
             if (jc.contains("keying")) parseKeying(jc["keying"], c.keying);
             cellMap[it.key()] = c;
           }
@@ -604,17 +608,20 @@ int main() {
         bool wasPlaying = (playState == "playing");
         for (auto& lp : layers) {
           if (lp && lp->hasMedia()) {
-            lp->seekAbsolute(0.0);
+            double startT = 0.0;
+            if (!activeCueId.empty()) {
+              auto cit = cellMap.find(lp->params.id + "_" + activeCueId);
+              if (cit != cellMap.end() && cit->second.trimIn > 0.05) startT = cit->second.trimIn;
+            }
+            lp->seekAbsolute(startT, false);
             lp->setPaused(!wasPlaying);
           }
         }
       } else if (op == "seek") {
         std::string lid = cmd.value("layerId", "*");
         double t = cmd.value("time", 0.0);
-        for (auto& lp : layers) {
-          if (!lp || !lp->hasMedia()) continue;
-          if (lid == "*" || lp->params.id == lid) lp->seekAbsolute(t);
-        }
+        bool fast = cmd.value("fast", false);
+        pendingSeeks[lid] = { t, fast };
       } else if (op == "hold") {
         bool nh = cmd.value("value", false);
         if (nh && !hold) compositor.captureHoldFrame();
@@ -660,6 +667,20 @@ int main() {
 
     if (quitFlag.load()) break;
 
+    // Apply coalesced seeks once per frame (prevents decoder queue freeze when scrubbing 4+ layers)
+    if (!pendingSeeks.empty()) {
+      auto allIt = pendingSeeks.find("*");
+      for (auto& lp : layers) {
+        if (!lp || !lp->hasMedia()) continue;
+        auto it = pendingSeeks.find(lp->params.id);
+        if (it != pendingSeeks.end()) {
+          lp->seekAbsolute(it->second.t, it->second.fast);
+        } else if (allIt != pendingSeeks.end()) {
+          lp->seekAbsolute(allIt->second.t, allIt->second.fast);
+        }
+      }
+    }
+
     // 2. Tick LTC, MIDI, Backup UDP
     if (ltc.isRunning()) ltc.tick(dt);
     int note = -1;
@@ -686,8 +707,7 @@ int main() {
           if (mit != mediaMap.end()) media = &mit->second;
         }
       }
-      bool cueOverridesLoop = (activeCueEndAction == "next" || activeCueEndAction == "jump" || activeCueEndAction == "black");
-      bool isLoop = cell ? (cell->playMode == PlayEndAction::Loop && !cueOverridesLoop) : (activeCueEndAction == "loop");
+      bool isLoop = cell ? (cell->playMode == PlayEndAction::Loop) : false;
       lp->syncAudioAndSpeed(
         masterVolume,
         cell ? cell->muted : false,
@@ -697,20 +717,31 @@ int main() {
       );
       lp->updateAndRenderToFbo();
 
-      // Detect real EOF / trimOut for non-looping cells & Cues so next_cue / jump_cue / stop_end fire cleanly without early cut or twitching!
-      if (playState == "playing" && !isLoop && lp->hasMedia() && !lp->eofReported) {
-        bool hitTrimOut = (cell && cell->trimOut > 0.1 && (lp->duration() <= 0.0 || cell->trimOut < lp->duration() - 0.2) && lp->currentTime() >= cell->trimOut);
-        if (hitTrimOut) {
-          lp->setPaused(true);
-        }
-        if (lp->isEofReached() || hitTrimOut) {
-          lp->eofReported = true;
-          lp->setDriftSpeedFactor(1.0);
-          emitJson({
-            {"type", "cell_eof"},
-            {"layerId", lp->params.id},
-            {"cueId", activeCueId}
-          });
+      // Enforce cell Trim In / Trim Out & detect real EOF cleanly for non-looping cells
+      if (playState == "playing" && lp->hasMedia() && cell) {
+        double trimIn = std::max(0.0, cell->trimIn);
+        double trimOut = cell->trimOut;
+        bool hasCustomOut = (trimOut > 0.1 && (lp->duration() <= 0.0 || trimOut < lp->duration() - 0.15));
+        if (isLoop) {
+          if (hasCustomOut && lp->currentTime() >= trimOut) {
+            lp->seekAbsolute(trimIn, false);
+          } else if (trimIn > 0.1 && lp->currentTime() < trimIn - 0.2) {
+            lp->seekAbsolute(trimIn, false);
+          }
+        } else if (!lp->eofReported) {
+          bool hitTrimOut = hasCustomOut && lp->currentTime() >= trimOut;
+          if (hitTrimOut) {
+            lp->setPaused(true);
+          }
+          if (lp->isEofReached() || hitTrimOut) {
+            lp->eofReported = true;
+            lp->setDriftSpeedFactor(1.0);
+            emitJson({
+              {"type", "cell_eof"},
+              {"layerId", lp->params.id},
+              {"cueId", activeCueId}
+            });
+          }
         }
       }
 
@@ -737,7 +768,6 @@ int main() {
         }
       }
       if (refTime >= 0.2) {
-        bool cueOverridesLoop = (activeCueEndAction == "next" || activeCueEndAction == "jump" || activeCueEndAction == "black");
         for (auto& lp : layers) {
           if (!lp) continue;
           if (lp->params.id == refId) {
@@ -764,7 +794,7 @@ int main() {
             lp->setDriftSpeedFactor(1.0);
             continue;
           }
-          bool lpIsLoop = c ? (c->playMode == PlayEndAction::Loop && !cueOverridesLoop) : (activeCueEndAction == "loop");
+          bool lpIsLoop = c ? (c->playMode == PlayEndAction::Loop) : false;
           double target = refTime;
           if (lpIsLoop) {
             target = std::fmod(refTime, lp->duration());
@@ -814,12 +844,12 @@ int main() {
       static_cast<float>(now)
     );
 
-    // 4. Kick off lightweight ~30fps GPU-downscaled preview DMA via ZERO-STALL async PBO readback while hiddenWin is current
+    // 4. Kick off ~30fps FULL-CLARITY preview DMA via ZERO-STALL async PBO readback while hiddenWin is current
     if (now - lastPreviewSubmit >= 0.033) {
       lastPreviewSubmit = now;
       if (previewServer.hasStageClients()) {
-        int pw = 768;
-        int ph = std::max(180, static_cast<int>(std::round(pw * (static_cast<double>(compositor.height()) / std::max(1, compositor.width())))));
+        int pw = std::clamp(compositor.width(), 1280, 2560);
+        int ph = std::max(360, static_cast<int>(std::round(pw * (static_cast<double>(compositor.height()) / std::max(1, compositor.width())))));
         stageReadback.ensure(pw, ph);
         gl::glBindFramebuffer(GL_READ_FRAMEBUFFER, stageSrcFbo);
         gl::glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, compositor.liveTexture(), 0);

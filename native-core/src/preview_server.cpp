@@ -137,7 +137,7 @@ void PreviewHttpServer::encodeLoop() {
     if (sw > 0 && sh > 0 && !workRgb.empty()) {
       workJpg.clear();
       stbi_flip_vertically_on_write(1); // OpenGL glReadPixels is bottom-up -> flip to top-down JPEG!
-      stbi_write_jpg_to_func(jpgWriteCallback, &workJpg, sw, sh, 3, workRgb.data(), 74);
+      stbi_write_jpg_to_func(jpgWriteCallback, &workJpg, sw, sh, 3, workRgb.data(), 95);
       {
         std::lock_guard<std::mutex> lk(jpgMtx_);
         jpgStage_.swap(workJpg);
@@ -160,7 +160,7 @@ void PreviewHttpServer::encodeLoop() {
     if (pw > 0 && ph > 0 && !workRgb.empty()) {
       workJpg.clear();
       stbi_flip_vertically_on_write(1);
-      stbi_write_jpg_to_func(jpgWriteCallback, &workJpg, pw, ph, 3, workRgb.data(), 72);
+      stbi_write_jpg_to_func(jpgWriteCallback, &workJpg, pw, ph, 3, workRgb.data(), 90);
       {
         std::lock_guard<std::mutex> lk(jpgMtx_);
         jpgPvw_.swap(workJpg);

@@ -54,6 +54,7 @@ uniform float uHueRad;
 uniform vec4 uCrop;          // top, bottom, left, right (0..0.48)
 uniform vec4 uFeather;       // top, bottom, left, right (0..1.0)
 uniform int uFeatherAlpha;   // 0=black edge feather (default), 1=transparent alpha edge feather
+uniform vec2 uFlip;          // x=horizontal mirror, y=vertical mirror
 
 uniform int uKeyEnabled;
 uniform int uKeyMode;        // 0=Chroma, 1=Luma
@@ -109,6 +110,9 @@ void main() {
       uv.y = (uv.y - 0.5) * scale + 0.5;
     }
   }
+
+  if (uFlip.x > 0.5) uv.x = 1.0 - uv.x;
+  if (uFlip.y > 0.5) uv.y = 1.0 - uv.y;
 
   vec4 col = texture(uTex, uv);
 
@@ -481,6 +485,7 @@ void StageCompositor::renderStage(
     gl::glUniform4f(gl::glGetUniformLocation(program_, "uCrop"), cropT, cropB, cropL, cropR);
     gl::glUniform4f(gl::glGetUniformLocation(program_, "uFeather"), featT, featB, featL, featR);
     gl::glUniform1i(gl::glGetUniformLocation(program_, "uFeatherAlpha"), featAlpha ? 1 : 0);
+    gl::glUniform2f(gl::glGetUniformLocation(program_, "uFlip"), (c && c->flipH) ? 1.0f : 0.0f, (c && c->flipV) ? 1.0f : 0.0f);
 
     gl::glUniform1i(gl::glGetUniformLocation(program_, "uKeyEnabled"), keyOn ? 1 : 0);
     gl::glUniform1i(gl::glGetUniformLocation(program_, "uKeyMode"), keyMode);

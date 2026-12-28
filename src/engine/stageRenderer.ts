@@ -587,6 +587,10 @@ export function renderLayerContent(
     targetCtx.filter = `brightness(${gammaBright}%) contrast(${cell.color.contrast}%) saturate(${cell.color.saturation}%) hue-rotate(${cell.color.hue}deg)`;
 
     const mode = cell.scaleMode !== 'fit' ? cell.scaleMode : layer.scaleMode;
+    if (cell.flipH || cell.flipV) {
+      targetCtx.translate(cell.flipH ? tw : 0, cell.flipV ? th : 0);
+      targetCtx.scale(cell.flipH ? -1 : 1, cell.flipV ? -1 : 1);
+    }
     if (domMedia) {
       drawScaledSource(targetCtx, domMedia, 0, 0, tw, th, mode);
     } else if (media.pattern) {

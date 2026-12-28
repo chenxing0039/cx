@@ -214,7 +214,7 @@ void LayerPlayer::stopAndReset() {
   setPaused(true);
 }
 
-void LayerPlayer::seekAbsolute(double seconds) {
+void LayerPlayer::seekAbsolute(double seconds, bool fast) {
   if (!mpv_ || !hasMedia_) return;
   if (seconds < 0.0) seconds = 0.0;
   if (duration_ > 0.0 && seconds > duration_) seconds = duration_;
@@ -222,7 +222,8 @@ void LayerPlayer::seekAbsolute(double seconds) {
   eofReported = false;
   char buf[64];
   std::snprintf(buf, sizeof(buf), "%.3f", seconds);
-  const char* cmd[] = { "seek", buf, "absolute", nullptr };
+  const char* flags = fast ? "absolute+keyframes" : "absolute";
+  const char* cmd[] = { "seek", buf, flags, nullptr };
   mpv::api().command_async(mpv_, 0, cmd);
   timePos_ = seconds;
   needsRender_.store(true, std::memory_order_release);

@@ -191,6 +191,8 @@ export interface CellConfig {
   crop: EdgeValues;
   feather: EdgeValues;
   featherAlpha?: boolean;
+  flipH?: boolean;
+  flipV?: boolean;
   keying: KeyingSettings;
 }
 

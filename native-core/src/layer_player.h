@@ -82,7 +82,7 @@ public:
 
   void setPaused(bool paused);
   void stopAndReset();
-  void seekAbsolute(double seconds);
+  void seekAbsolute(double seconds, bool fast = false);
   void setAudioDevice(const std::string& deviceName);
   std::string queryAudioDeviceListJson() const;
 

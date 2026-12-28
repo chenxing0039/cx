@@ -157,6 +157,8 @@ struct CellConfig {
   Edge4 crop;
   Edge4 feather;
   bool featherAlpha = false;
+  bool flipH = false;
+  bool flipV = false;
   KeyingParams keying;
 };
 
