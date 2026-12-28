@@ -131,6 +131,7 @@ private:
   bool hasMedia_ = false;
   bool hasFrame_ = false;
   bool paused_ = true;
+  bool desiredPaused_ = true;
   bool eofReached_ = false;
   double timePos_ = 0.0;
   double duration_ = 0.0;

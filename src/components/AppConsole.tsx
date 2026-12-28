@@ -208,9 +208,9 @@ function fmtMS(sec: number): string {
 
 function createInitialLayers(): LayerConfig[] {
   return [
-    { id: 'l1', name: 'Layer 1', kind: 'video', color: '#3898ec', x: 0, y: 0, w: 1920, h: 1080, rotation: 0, opacity: 100, blendMode: 'source-over', scaleMode: 'fit', visible: true, showLabel: true, showCoords: true, locked: false, muted: false, volume: 100, screenId: 'none', lockAspect: false, lockedRatio: 16 / 9, feather: { top: 0, bottom: 0, left: 0, right: 0 }, keying: createDefaultKeying(), elapsed: 0 },
-    { id: 'l2', name: 'Layer 2', kind: 'video', color: '#34d399', x: 1920, y: 0, w: 1920, h: 1080, rotation: 0, opacity: 100, blendMode: 'source-over', scaleMode: 'fit', visible: true, showLabel: true, showCoords: true, locked: false, muted: false, volume: 100, screenId: 'none', lockAspect: false, lockedRatio: 16 / 9, feather: { top: 0, bottom: 0, left: 0, right: 0 }, keying: createDefaultKeying(), elapsed: 0 },
     { id: 'l3', name: 'Layer 3', kind: 'video', color: '#a78bfa', x: 3840, y: 0, w: 1920, h: 1080, rotation: 0, opacity: 100, blendMode: 'source-over', scaleMode: 'fit', visible: true, showLabel: true, showCoords: true, locked: false, muted: false, volume: 100, screenId: 'none', lockAspect: false, lockedRatio: 16 / 9, feather: { top: 0, bottom: 0, left: 0, right: 0 }, keying: createDefaultKeying(), elapsed: 0 },
+    { id: 'l2', name: 'Layer 2', kind: 'video', color: '#34d399', x: 1920, y: 0, w: 1920, h: 1080, rotation: 0, opacity: 100, blendMode: 'source-over', scaleMode: 'fit', visible: true, showLabel: true, showCoords: true, locked: false, muted: false, volume: 100, screenId: 'none', lockAspect: false, lockedRatio: 16 / 9, feather: { top: 0, bottom: 0, left: 0, right: 0 }, keying: createDefaultKeying(), elapsed: 0 },
+    { id: 'l1', name: 'Layer 1', kind: 'video', color: '#3898ec', x: 0, y: 0, w: 1920, h: 1080, rotation: 0, opacity: 100, blendMode: 'source-over', scaleMode: 'fit', visible: true, showLabel: true, showCoords: true, locked: false, muted: false, volume: 100, screenId: 'none', lockAspect: false, lockedRatio: 16 / 9, feather: { top: 0, bottom: 0, left: 0, right: 0 }, keying: createDefaultKeying(), elapsed: 0 },
     { id: 'a1', name: 'Audio 1', kind: 'audio', color: '#f59e0b', x: 0, y: 0, w: 0, h: 0, rotation: 0, opacity: 100, blendMode: 'source-over', scaleMode: 'fit', visible: true, showLabel: true, showCoords: false, locked: false, muted: false, volume: 85, screenId: 'none', lockAspect: false, lockedRatio: 1, feather: { top: 0, bottom: 0, left: 0, right: 0 }, keying: createDefaultKeying(), elapsed: 0 }
   ];
 }
@@ -398,7 +398,8 @@ export const AppConsole: React.FC = () => {
   const clipboardCueRef = useRef<{ cue: CueConfig; cells: Record<string, CellConfig> } | null>(null);
   const clipboardScreenRef = useRef<ScreenConfig | null>(null);
   const clipboardLayerRef = useRef<LayerConfig | null>(null);
-  const [ctxMenu, setCtxMenu] = useState<{ kind: 'media' | 'folder' | 'mediaBlank' | 'cue' | 'cell' | 'stageScreen' | 'stageLayer'; x: number; y: number; id?: string; lIdx?: number; cIdx?: number; sIdx?: number } | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ kind: 'media' | 'folder' | 'mediaBlank' | 'cue' | 'cell' | 'layer' | 'stageScreen' | 'stageLayer'; x: number; y: number; id?: string; lIdx?: number; cIdx?: number; sIdx?: number } | null>(null);
+  const [layerInsertSubOpen, setLayerInsertSubOpen] = useState(false);
 
   // Timecode & MIDI (Real SMPTE LTC Generator + Real LTC Audio Input Receiver)
   const ltcGenRef = useRef<LtcAudioGenerator | null>(null);
@@ -678,12 +679,12 @@ export const AppConsole: React.FC = () => {
         const cell = st.cells[`${lid}_${cid}`];
         if (cell) {
           if (cell.playMode === 'next_cue' && curCueIdx >= 0) {
-            triggerCue((curCueIdx + 1) % st.cues.length);
+            triggerCue((curCueIdx + 1) % st.cues.length, false, true);
             return;
           }
           if (cell.playMode === 'jump_cue' && cell.jumpTargetCueId) {
             const tIdx = st.cues.findIndex((c) => c.id === cell.jumpTargetCueId);
-            if (tIdx >= 0) { triggerCue(tIdx); return; }
+            if (tIdx >= 0) { triggerCue(tIdx, false, true); return; }
           }
           if (cell.playMode === 'jump_media' && cell.jumpTargetMediaId) {
             const key = `${lid}_${cid}`;
@@ -1025,7 +1026,7 @@ export const AppConsole: React.FC = () => {
     setPlayState('playing');
   };
 
-  const triggerCue = (cIdx: number, fromBackup = false) => {
+  const triggerCue = (cIdx: number, fromBackup = false, forcePlay = false) => {
     if (cIdx < 0 || cIdx >= stateRef.current.cues.length) return;
     const st = stateRef.current;
     const curActive = st.activeCueIdx;
@@ -1046,7 +1047,7 @@ export const AppConsole: React.FC = () => {
       return m;
     };
     const isMixedSingleCell = Object.values(st.layerActiveCues).some((cid) => cid !== targetCue?.id);
-    const isFullSameCue = curActive === cIdx && !st.soloLayerId && !isMixedSingleCell && Object.keys(st.layerActiveCues).length > 0;
+    const isFullSameCue = !forcePlay && curActive === cIdx && !st.soloLayerId && !isMixedSingleCell && Object.keys(st.layerActiveCues).length > 0;
     setSoloLayerId(null);
 
     // PURE NATIVE C++ ENGINE PATH (libmpv + OpenGL 3.3 Shared VRAM — ZERO Chromium <video>!)
@@ -2611,20 +2612,48 @@ export const AppConsole: React.FC = () => {
   const anyRightTabs = panels.inspector || panels.cuelist || panels.status;
   const anyRight = (!isMac && panels.preview) || anyRightTabs;
 
+  const LAYER_PALETTE = ['#3898ec', '#34d399', '#a78bfa', '#f472b6', '#fb923c', '#2dd4bf', '#60a5fa', '#c084fc'];
+
+  const createNewVideoLayer = (existing: LayerConfig[]): LayerConfig => {
+    const vCount = existing.filter((x) => x.kind === 'video').length;
+    const n = vCount + 1;
+    return {
+      ...createInitialLayers()[2],
+      id: `l_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: `Layer ${n}`,
+      color: LAYER_PALETTE[(n - 1) % LAYER_PALETTE.length],
+      x: 0,
+      y: 0
+    };
+  };
+
+  const createNewLabelLayer = (existing: LayerConfig[]): LayerConfig => {
+    const n = existing.filter((x) => x.kind === 'label').length + 1;
+    return {
+      ...createInitialLayers()[2],
+      id: `lb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: `标签 ${n}`,
+      kind: 'label',
+      color: '#facc15'
+    };
+  };
+
   const addVideoLayerSafe = () => {
     const vCount = layers.filter((x) => x.kind === 'video').length;
     if (isMac && vCount >= 8) {
       showToastMsg('macOS 版最多支持 8 个并发视频图层，以保证稳定不掉帧');
       return;
     }
-    const n = vCount + 1;
-    setLayers((prev) => {
-      const fa = prev.findIndex((x) => x.kind === 'audio');
-      const nl: LayerConfig = { ...createInitialLayers()[0], id: `l_${Date.now()}`, name: `Layer ${n}`, x: 200, y: 120 };
-      const cp = [...prev];
-      if (fa === -1) cp.push(nl); else cp.splice(fa, 0, nl);
-      return cp;
-    });
+    setLayers((prev) => [createNewVideoLayer(prev), ...prev]);
+    setSelectedLayerIdx(0);
+    setInspectorTarget('layer');
+  };
+
+  const addLabelLayerSafe = () => {
+    setLayers((prev) => [createNewLabelLayer(prev), ...prev]);
+    setSelectedLayerIdx(0);
+    setSelectedCell({ layerIdx: 0, cueIdx: 0 });
+    setInspectorTarget('labelCell');
   };
 
   const addAudioLayerSafe = () => {
@@ -2633,7 +2662,58 @@ export const AppConsole: React.FC = () => {
       return;
     }
     const n = audioLayerIndices.length + 1;
-    setLayers((prev) => [...prev, { ...createInitialLayers()[3], id: `a_${Date.now()}`, name: `Audio ${n}` }]);
+    setLayers((prev) => [...prev, { ...createInitialLayers()[3], id: `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, name: `Audio ${n}` }]);
+  };
+
+  const insertLayerAt = (atIdx: number, kind: 'video' | 'label' | 'copied') => {
+    if (kind === 'video') {
+      const vCount = layers.filter((x) => x.kind === 'video').length;
+      if (isMac && vCount >= 8) {
+        showToastMsg('macOS 版最多支持 8 个并发视频图层，以保证稳定不掉帧');
+        return;
+      }
+    }
+    if (kind === 'copied' && !clipboardLayerRef.current) return;
+    const clampedIdx = Math.max(0, Math.min(atIdx, layers.length));
+    setLayers((prev) => {
+      const cp = [...prev];
+      const nl: LayerConfig = kind === 'copied'
+        ? {
+            ...clipboardLayerRef.current!,
+            id: `${clipboardLayerRef.current!.kind === 'audio' ? 'a' : clipboardLayerRef.current!.kind === 'label' ? 'lb' : 'l'}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            name: `${clipboardLayerRef.current!.name} 副本`,
+            feather: { ...clipboardLayerRef.current!.feather },
+            keying: { ...clipboardLayerRef.current!.keying },
+            elapsed: 0
+          }
+        : kind === 'label'
+          ? createNewLabelLayer(prev)
+          : createNewVideoLayer(prev);
+      cp.splice(Math.max(0, Math.min(clampedIdx, cp.length)), 0, nl);
+      return cp;
+    });
+    setSelectedLayerIdx(clampedIdx);
+    if (kind === 'label') {
+      setSelectedCell({ layerIdx: clampedIdx, cueIdx: selectedCell.cueIdx >= 0 ? selectedCell.cueIdx : 0 });
+      setInspectorTarget('labelCell');
+    } else {
+      setInspectorTarget('layer');
+    }
+  };
+
+  const focusStageOnLayer = (lIdx: number) => {
+    const l = layers[lIdx];
+    if (!l) return;
+    setStageMode('layer');
+    setSelectedLayerIdx(lIdx);
+    setInspectorTarget(l.kind === 'label' ? 'labelCell' : 'layer');
+    const sc = stageCanvasRef.current;
+    if (sc && l.kind === 'video' && l.w > 0 && l.h > 0) {
+      const r = sc.getBoundingClientRect();
+      const s = camRef.current.scale;
+      camRef.current.panX = r.width / 2 - (l.x + l.w / 2) * s;
+      camRef.current.panY = r.height / 2 - (l.y + l.h / 2) * s;
+    }
   };
 
   // Menu items (100% real 5-language I18n!)
@@ -3943,6 +4023,19 @@ export const AppConsole: React.FC = () => {
                                   setInspectorTarget('layer');
                                 }
                               }}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setSelectedLayerIdx(lIdx);
+                                if (isLabel) {
+                                  setSelectedCell({ layerIdx: lIdx, cueIdx: selectedCell.cueIdx >= 0 ? selectedCell.cueIdx : 0 });
+                                  setInspectorTarget('labelCell');
+                                } else {
+                                  setInspectorTarget('layer');
+                                }
+                                setLayerInsertSubOpen(false);
+                                setCtxMenu({ kind: 'layer', lIdx, x: e.clientX, y: e.clientY });
+                              }}
                               className={`w-[122px] min-w-[122px] max-w-[122px] border border-l-0 rounded px-2 py-2 cursor-pointer ma3-sticky-col ${isLabel ? 'h-[48px]' : 'h-[64px]'}`}
                               style={{
                                 background: isSelL
@@ -4864,10 +4957,10 @@ export const AppConsole: React.FC = () => {
       {ctxMenu && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-52 border rounded shadow-2xl py-1 text-xs max-h-[85vh] overflow-y-auto"
+          className={`fixed z-50 w-52 border rounded shadow-2xl py-1 text-xs ${ctxMenu.kind === 'layer' ? 'overflow-visible' : 'max-h-[85vh] overflow-y-auto'}`}
           style={{
-            left: Math.max(8, Math.min(ctxMenu.x, window.innerWidth - 224)),
-            top: Math.max(8, Math.min(ctxMenu.y, window.innerHeight - (ctxMenu.kind === 'cell' ? 420 : 240))),
+            left: Math.max(8, Math.min(ctxMenu.x, window.innerWidth - (ctxMenu.kind === 'layer' ? 420 : 224))),
+            top: Math.max(8, Math.min(ctxMenu.y, window.innerHeight - (ctxMenu.kind === 'cell' ? 370 : ctxMenu.kind === 'layer' ? 360 : 240))),
             background: 'var(--bg-panel)',
             borderColor: 'var(--border-strong)'
           }}>
@@ -4987,12 +5080,6 @@ export const AppConsole: React.FC = () => {
                       </button>
                     ))}
                     <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
-                    {media && (
-                      <button onClick={() => {
-                        setCues((prev) => prev.map((q, idx) => (idx === cIdx ? { ...q, name: media.name } : q)));
-                        setCtxMenu(null);
-                      }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">用素材名称替换 Cue 名称</button>
-                    )}
                     <button onClick={() => {
                       if (media) {
                         setSelectedMediaId(media.id); setSelectedMediaIds(new Set([media.id]));
@@ -5005,7 +5092,7 @@ export const AppConsole: React.FC = () => {
                       <button onClick={() => { window.svpApi?.revealInFolder(media.path); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">打开文件位置</button>
                     )}
                     <button onClick={() => {
-                      setStageMode('layer'); setSelectedLayerIdx(lIdx); setInspectorTarget('layer');
+                      focusStageOnLayer(lIdx);
                       setCtxMenu(null);
                     }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">舞台定位图层</button>
                     <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
@@ -5030,16 +5117,124 @@ export const AppConsole: React.FC = () => {
                         setCtxMenu(null);
                       }}
                       className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20 disabled:opacity-40">粘贴属性</button>
-                    <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
-                    <button onClick={() => { copySelection(); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20 flex items-center justify-between"><span>复制</span><span className="mono text-[10px]" style={{ color: 'var(--text-muted)' }}>{isMac ? '⌘C' : 'Ctrl+C'}</span></button>
                   </>
                 )}
-                {clipboardCellRef.current && (
-                  <button onClick={() => { pasteSelection(); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20 flex items-center justify-between"><span>粘贴</span><span className="mono text-[10px]" style={{ color: 'var(--text-muted)' }}>{isMac ? '⌘V' : 'Ctrl+V'}</span></button>
-                )}
                 {cell && !isPlayingThis && (
-                  <button onClick={() => { setCells((p) => { const n = { ...p }; delete n[k]; return n; }); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left text-rose-400 hover:bg-rose-500/20 flex items-center justify-between"><span>删除</span><span className="mono text-[10px]">Del</span></button>
+                  <>
+                    <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
+                    <button onClick={() => { setCells((p) => { const n = { ...p }; delete n[k]; return n; }); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left text-rose-400 hover:bg-rose-500/20 flex items-center justify-between"><span>删除</span><span className="mono text-[10px]">Del</span></button>
+                  </>
                 )}
+              </>
+            );
+          })()}
+          {ctxMenu.kind === 'layer' && ctxMenu.lIdx !== undefined && (() => {
+            const lIdx = ctxMenu.lIdx!;
+            const l = layers[lIdx];
+            if (!l) return null;
+            const vCount = layers.filter((x) => x.kind === 'video').length;
+            const canDelete = !l.locked && (l.kind !== 'video' || vCount > 1);
+            const hasCopiedLayer = !!clipboardLayerRef.current;
+            return (
+              <>
+                <button
+                  onMouseEnter={() => setLayerInsertSubOpen(false)}
+                  onClick={() => { addVideoLayerSafe(); setCtxMenu(null); }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">添加视频层</button>
+                <button
+                  onMouseEnter={() => setLayerInsertSubOpen(false)}
+                  onClick={() => { addLabelLayerSafe(); setCtxMenu(null); }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">添加标签层</button>
+                <button
+                  onMouseEnter={() => setLayerInsertSubOpen(false)}
+                  onClick={() => { addAudioLayerSafe(); setCtxMenu(null); }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">添加音频层</button>
+                <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
+                <div
+                  className="relative"
+                  onMouseEnter={() => setLayerInsertSubOpen(true)}
+                  onMouseLeave={() => setLayerInsertSubOpen(false)}>
+                  <button
+                    onClick={() => setLayerInsertSubOpen((o) => !o)}
+                    className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20 flex items-center justify-between">
+                    <span>插入图层</span>
+                    <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>▸</span>
+                  </button>
+                  {layerInsertSubOpen && (
+                    <div
+                      className="absolute left-full top-0 ml-0.5 w-48 border rounded shadow-2xl py-1 text-xs z-50"
+                      style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }}>
+                      <button onClick={() => { insertLayerAt(lIdx, 'video'); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">在上方插入视频层</button>
+                      <button onClick={() => { insertLayerAt(lIdx, 'label'); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">在上方插入标签层</button>
+                      <button
+                        disabled={!hasCopiedLayer}
+                        onClick={() => { insertLayerAt(lIdx, 'copied'); setCtxMenu(null); }}
+                        className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20 disabled:opacity-40">上方插入已复制图层</button>
+                      <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
+                      <button onClick={() => { insertLayerAt(lIdx + 1, 'video'); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">在下方插入视频层</button>
+                      <button onClick={() => { insertLayerAt(lIdx + 1, 'label'); setCtxMenu(null); }} className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">在下方插入标签层</button>
+                      <button
+                        disabled={!hasCopiedLayer}
+                        onClick={() => { insertLayerAt(lIdx + 1, 'copied'); setCtxMenu(null); }}
+                        className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20 disabled:opacity-40">在下方插入已复制图层</button>
+                    </div>
+                  )}
+                </div>
+                <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
+                <button
+                  onMouseEnter={() => setLayerInsertSubOpen(false)}
+                  onClick={() => {
+                    clipboardLayerRef.current = { ...l, feather: { ...l.feather }, keying: { ...l.keying } };
+                    showToastMsg(`已复制图层：${l.name}`);
+                    setCtxMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20 flex items-center justify-between">
+                  <span>复制</span>
+                  <span className="mono text-[10px]" style={{ color: 'var(--text-muted)' }}>{isMac ? '⌘C' : 'Ctrl+C'}</span>
+                </button>
+                <button
+                  disabled={!hasCopiedLayer}
+                  onMouseEnter={() => setLayerInsertSubOpen(false)}
+                  onClick={() => { insertLayerAt(lIdx, 'copied'); setCtxMenu(null); }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20 disabled:opacity-40 flex items-center justify-between">
+                  <span>粘贴</span>
+                  <span className="mono text-[10px]" style={{ color: 'var(--text-muted)' }}>{isMac ? '⌘V' : 'Ctrl+V'}</span>
+                </button>
+                <button
+                  disabled={!canDelete}
+                  onMouseEnter={() => setLayerInsertSubOpen(false)}
+                  onClick={() => {
+                    if (!canDelete) return;
+                    setLayers((prev) => prev.filter((_, i) => i !== lIdx));
+                    setSelectedLayerIdx(Math.max(0, lIdx - 1));
+                    setCtxMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-rose-400 hover:bg-rose-500/20 disabled:opacity-40 flex items-center justify-between">
+                  <span>删除</span>
+                  <span className="mono text-[10px]">Del</span>
+                </button>
+                <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
+                <button
+                  onMouseEnter={() => setLayerInsertSubOpen(false)}
+                  onClick={() => { focusStageOnLayer(lIdx); setCtxMenu(null); }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20">舞台定位</button>
+                <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
+                <button
+                  disabled={lIdx <= 0}
+                  onMouseEnter={() => setLayerInsertSubOpen(false)}
+                  onClick={() => {
+                    if (lIdx > 0) { setSelectedLayerIdx(lIdx - 1); setInspectorTarget(layers[lIdx - 1]?.kind === 'label' ? 'labelCell' : 'layer'); }
+                    setCtxMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20 disabled:opacity-40">选择上方图层</button>
+                <button
+                  disabled={lIdx >= layers.length - 1}
+                  onMouseEnter={() => setLayerInsertSubOpen(false)}
+                  onClick={() => {
+                    if (lIdx < layers.length - 1) { setSelectedLayerIdx(lIdx + 1); setInspectorTarget(layers[lIdx + 1]?.kind === 'label' ? 'labelCell' : 'layer'); }
+                    setCtxMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20 disabled:opacity-40">选择下方图层</button>
               </>
             );
           })()}

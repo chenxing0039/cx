@@ -361,6 +361,7 @@ void StageCompositor::ensureFbos(int w, int h) {
 void StageCompositor::beginCrossfade(float durationSec, float nowSec) {
   if (durationSec <= 0.02f || !stageFbo_ || !fadeFromFbo_) {
     fadeActive_ = false;
+    fadeArmed_ = false;
     return;
   }
   GLuint srcFbo = fadeActive_ ? presentFbo_ : stageFbo_;
@@ -369,6 +370,8 @@ void StageCompositor::beginCrossfade(float durationSec, float nowSec) {
   gl::glBlitFramebuffer(0, 0, stageW_, stageH_, 0, 0, stageW_, stageH_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
   gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
   fadeActive_ = true;
+  fadeArmed_ = true;
+  fadeArmSec_ = nowSec;
   fadeStartSec_ = nowSec;
   fadeDurationSec_ = durationSec;
 }
@@ -391,6 +394,9 @@ void StageCompositor::renderStage(
 
   glEnable(GL_BLEND);
 
+  bool hasExpectedVideoSlot = false;
+  bool drewAnyVideoSlot = false;
+
   for (int idx = static_cast<int>(slots.size()) - 1; idx >= 0; --idx) {
     const auto& slot = slots[idx];
     if (!slot.player || slot.player->params.isAudioOnly || !slot.player->params.visible) continue;
@@ -401,6 +407,7 @@ void StageCompositor::renderStage(
     int srcW = stageW_, srcH = stageH_;
 
     if (slot.media && slot.media->kind == MediaKind::Pattern && slot.media->pattern != PatternKind::None) {
+      hasExpectedVideoSlot = true;
       // Canonical 16:9 test pattern source so Fit / Fill / Stretch work identically on 1:2 vertical side wings
       constexpr int pw = 1920;
       constexpr int ph = 1080;
@@ -411,14 +418,20 @@ void StageCompositor::renderStage(
       gl::glBindFramebuffer(GL_FRAMEBUFFER, stageFbo_);
       glViewport(0, 0, stageW_, stageH_);
       glEnable(GL_BLEND);
-    } else if (slot.player->hasMedia() && slot.player->hasValidFrame() && slot.player->textureId() != 0) {
-      texId = slot.player->textureId();
-      srcW = slot.player->texWidth();
-      srcH = slot.player->texHeight();
+    } else if (slot.player->hasMedia()) {
+      hasExpectedVideoSlot = true;
+      if (slot.player->hasValidFrame() && slot.player->textureId() != 0) {
+        texId = slot.player->textureId();
+        srcW = slot.player->texWidth();
+        srcH = slot.player->texHeight();
+      } else {
+        continue;
+      }
     } else {
       continue;
     }
 
+    drewAnyVideoSlot = true;
     const CellConfig* c = slot.cell;
     ScaleMode sm = (c && c->scaleMode >= 0) ? static_cast<ScaleMode>(c->scaleMode) : p.scaleMode;
     BlendMode bm = (c && c->blendMode >= 0) ? static_cast<BlendMode>(c->blendMode) : p.blendMode;
@@ -500,11 +513,17 @@ void StageCompositor::renderStage(
   gl::glUseProgram(0);
   gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
-  // Smooth GPU Crossfade pass if active (uses monotonic nowSec, NOT pause-aware patternTimeSec!)
+  // Smooth GPU Crossfade pass — holds fadeFromTex until incoming video's first frame is ready, then fades full duration!
   if (fadeActive_) {
     float fadeClock = (nowSec >= 0.0f) ? nowSec : timeSec;
-    float p = (fadeClock - fadeStartSec_) / std::max(0.01f, fadeDurationSec_);
-    if (p >= 1.0f || p < 0.0f) {
+    if (fadeArmed_) {
+      if (!hasExpectedVideoSlot || drewAnyVideoSlot || (fadeClock - fadeArmSec_) >= 0.45f) {
+        fadeArmed_ = false;
+        fadeStartSec_ = fadeClock;
+      }
+    }
+    float p = fadeArmed_ ? 0.0f : (fadeClock - fadeStartSec_) / std::max(0.01f, fadeDurationSec_);
+    if (!fadeArmed_ && (p >= 1.0f || p < 0.0f)) {
       fadeActive_ = false;
     } else {
       gl::glBindFramebuffer(GL_FRAMEBUFFER, presentFbo_);

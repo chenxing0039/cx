@@ -68,6 +68,8 @@ private:
   GLuint presentTex_ = 0;
 
   bool fadeActive_ = false;
+  bool fadeArmed_ = false;
+  float fadeArmSec_ = 0.0f;
   float fadeStartSec_ = 0.0f;
   float fadeDurationSec_ = 0.5f;
 

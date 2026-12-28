@@ -168,13 +168,16 @@ bool LayerPlayer::loadFile(const std::string& utf8Path, bool autoPlay) {
   hasFrame_ = false;
   eofReached_ = false;
   eofReported = false;
+  desiredPaused_ = !autoPlay;
+  paused_ = !autoPlay;
 
   int pauseFlag = autoPlay ? 0 : 1;
   a.set_property(mpv_, "pause", MPV_FORMAT_FLAG, &pauseFlag);
-  paused_ = !autoPlay;
 
   const char* cmd[] = { "loadfile", utf8Path.c_str(), "replace", nullptr };
   a.command_async(mpv_, 0, cmd);
+  // Re-assert pause property after queueing loadfile so transitioning from keep-open EOF never stays paused!
+  a.set_property(mpv_, "pause", MPV_FORMAT_FLAG, &pauseFlag);
   needsRender_.store(true, std::memory_order_release);
   return true;
 }
@@ -197,12 +200,14 @@ void LayerPlayer::unload() {
   timePos_ = 0.0;
   duration_ = 0.0;
   paused_ = true;
+  desiredPaused_ = true;
 }
 
 void LayerPlayer::setPaused(bool paused) {
   if (!mpv_ || !hasMedia_) return;
   // Never unpause an EOF-holding (keep-open=yes) layer unless it is seeked/reloaded first — prevents end-of-clip twitching!
   if (!paused && eofReached_) return;
+  desiredPaused_ = paused;
   paused_ = paused;
   int flag = paused ? 1 : 0;
   mpv::api().set_property(mpv_, "pause", MPV_FORMAT_FLAG, &flag);
@@ -306,6 +311,12 @@ void LayerPlayer::updateAndRenderToFbo() {
         }
       }
     } else if (ev->event_id == MPV_EVENT_FILE_LOADED) {
+      if (!desiredPaused_) {
+        int zero = 0;
+        a.set_property(mpv_, "pause", MPV_FORMAT_FLAG, &zero);
+        paused_ = false;
+        eofReached_ = false;
+      }
       if (char* c = a.get_property_string(mpv_, "video-codec")) {
         codecName_ = c;
         a.free_mem(c);
