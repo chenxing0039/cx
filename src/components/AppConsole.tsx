@@ -45,14 +45,20 @@ import {
 } from '../engine/ltcGenerator';
 import { MidiManager } from '../engine/midiController';
 
-// Dynamic native stage coordinate bounding box computed STRICTLY from screens (NEVER from layers!).
-// Dragging/resizing any layer will NEVER change stageW/stageH or stretch other layers in the stage preview.
-function computeNativeStageSize(screens: ScreenConfig[], _layers?: LayerConfig[]): { stageW: number; stageH: number } {
+// Dynamic native stage coordinate bounding box covering all screens AND video layers
+// (so every layer always renders in Stage Preview even with 0 or 1 screen; anti-stretch lock prevents drag distortion!)
+function computeNativeStageSize(screens: ScreenConfig[], layers?: LayerConfig[]): { stageW: number; stageH: number } {
   let maxX = 1920;
   let maxY = 1080;
   screens.forEach((s) => {
     maxX = Math.max(maxX, s.x + s.w);
     maxY = Math.max(maxY, s.y + s.h);
+  });
+  (layers || []).forEach((l) => {
+    if (l.kind === 'video') {
+      maxX = Math.max(maxX, l.x + l.w);
+      maxY = Math.max(maxY, l.y + l.h);
+    }
   });
   const stageW = Math.min(15360, Math.max(1920, Math.ceil(maxX / 1920) * 1920));
   const stageH = Math.min(8640, Math.max(1080, Math.ceil(maxY / 1080) * 1080));
@@ -400,8 +406,44 @@ export const AppConsole: React.FC = () => {
   const clipboardLayerRef = useRef<LayerConfig | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ kind: 'media' | 'folder' | 'mediaBlank' | 'cue' | 'cell' | 'layer' | 'stageScreen' | 'stageLayer'; x: number; y: number; id?: string; lIdx?: number; cIdx?: number; sIdx?: number } | null>(null);
   const [layerInsertSubOpen, setLayerInsertSubOpen] = useState(false);
+  const [stageQualitySubOpen, setStageQualitySubOpen] = useState(false);
   const ctxMenuRef = useRef<HTMLDivElement | null>(null);
   const [ctxMenuPos, setCtxMenuPos] = useState<{ left: number; top: number }>({ left: 8, top: 8 });
+  const lastSyncedStageRef = useRef<{ w: number; h: number }>({ w: 5760, h: 1080 });
+
+  // Modular Right-Side Dockable Workspace (Arbitrarily combinable panels: preview / inspector / cuelist / status)
+  type DockPanelId = 'preview' | 'inspector' | 'cuelist' | 'status';
+  interface DockPanelItem { id: DockPanelId; col: 0 | 1; collapsed: boolean; }
+  const DEFAULT_DOCK_PANELS: DockPanelItem[] = [
+    { id: 'inspector', col: 0, collapsed: false },
+    { id: 'preview', col: 1, collapsed: false },
+    { id: 'cuelist', col: 1, collapsed: false },
+    { id: 'status', col: 1, collapsed: false }
+  ];
+  const [rightDockMode, setRightDockMode] = useState<'single' | 'dual'>(() => {
+    try {
+      const saved = localStorage.getItem('svp_right_dock_mode');
+      if (saved === 'single' || saved === 'dual') return saved;
+    } catch { /* ignore */ }
+    return 'dual';
+  });
+  const [rightDockPanels, setRightDockPanels] = useState<DockPanelItem[]>(() => {
+    try {
+      const raw = localStorage.getItem('svp_right_dock_panels');
+      if (raw) {
+        const parsed = JSON.parse(raw) as DockPanelItem[];
+        if (Array.isArray(parsed) && parsed.length === 4) return parsed;
+      }
+    } catch { /* ignore */ }
+    return DEFAULT_DOCK_PANELS;
+  });
+  const [dragDockId, setDragDockId] = useState<DockPanelId | null>(null);
+  useEffect(() => {
+    try {
+      localStorage.setItem('svp_right_dock_mode', rightDockMode);
+      localStorage.setItem('svp_right_dock_panels', JSON.stringify(rightDockPanels));
+    } catch { /* ignore */ }
+  }, [rightDockMode, rightDockPanels]);
 
   useLayoutEffect(() => {
     if (!ctxMenu) return;
@@ -409,7 +451,8 @@ export const AppConsole: React.FC = () => {
     const w = el ? el.offsetWidth : 210;
     const h = el ? el.offsetHeight : 320;
     const pad = 8;
-    const maxLeft = Math.max(pad, window.innerWidth - (ctxMenu.kind === 'layer' ? w + 196 : w) - pad);
+    const hasSubmenu = ctxMenu.kind === 'layer' || ctxMenu.kind === 'stageScreen' || ctxMenu.kind === 'stageLayer';
+    const maxLeft = Math.max(pad, window.innerWidth - (hasSubmenu ? w + 196 : w) - pad);
     const left = Math.max(pad, Math.min(ctxMenu.x, maxLeft));
     // If menu would overflow bottom, flip upward or clamp cleanly inside viewport
     let top = ctxMenu.y;
@@ -960,12 +1003,12 @@ export const AppConsole: React.FC = () => {
     return () => window.clearInterval(id);
   }, [outputsActive, nativePort]);
 
-  // Keep Playback Status sliders smoothly updated while playing
+  // Keep CueList Pro & Playback Status smoothly updated while playing
   useEffect(() => {
-    if (rightTab !== 'status' || playState !== 'playing') return;
+    if ((!panels.status && !panels.cuelist) || playState !== 'playing') return;
     const id = window.setInterval(() => setStatusTick((t) => (t + 1) % 10000), 120);
     return () => window.clearInterval(id);
-  }, [rightTab, playState]);
+  }, [panels.status, panels.cuelist, playState]);
 
   // Helper getters
   const cellKey = (lIdx: number, cIdx: number) => {
@@ -1968,15 +2011,22 @@ export const AppConsole: React.FC = () => {
           ctx.restore();
 
           if (nativePortRef.current > 0) {
-            // PURE NATIVE C++ GPU PREVIEW STREAM — locked 1:1 to C++ compositor's exact logical stageW/stageH!
-            const fallbackSz = computeNativeStageSize(st.screens);
+            // PURE NATIVE C++ GPU PREVIEW STREAM — covers ALL layers with aspect-ratio lock so dragging NEVER stretches other layers!
+            const fallbackSz = computeNativeStageSize(st.screens, st.layers);
             const stageW = nativeTelemetryRef.current.stageW || fallbackSz.stageW;
             const stageH = nativeTelemetryRef.current.stageH || fallbackSz.stageH;
             const img = nativeStageImgRef.current;
-            if (img && img.naturalWidth > 0) {
+            if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
+              const imgAspect = img.naturalWidth / img.naturalHeight;
+              const stageAspect = stageW / Math.max(1, stageH);
+              if (Math.abs(imgAspect - stageAspect) / Math.max(0.01, stageAspect) <= 0.04) {
+                lastSyncedStageRef.current = { w: stageW, h: stageH };
+              }
+              const drawW = lastSyncedStageRef.current.w;
+              const drawH = lastSyncedStageRef.current.h;
               ctx.imageSmoothingEnabled = true;
               ctx.imageSmoothingQuality = 'high';
-              ctx.drawImage(img, panX, panY, stageW * scale, stageH * scale);
+              ctx.drawImage(img, panX, panY, drawW * scale, drawH * scale);
             }
             // Draw crisp interactive Layer wireframes & resize handles on top (even if content hidden via Eye icon!)
             for (let li = st.layers.length - 1; li >= 0; li--) {
@@ -4389,51 +4439,29 @@ export const AppConsole: React.FC = () => {
 
         {anyRight && <div onMouseDown={(e) => startSplitter('right', e)} className="splitter-v" />}
 
-        {/* RIGHT COLUMN: SILENT PREVIEW (PVW) + INSPECTOR / CUELIST / STATUS */}
-        {anyRight && (
-          <aside style={{ width: layout.rightW }} className="shrink-0 flex flex-col min-h-0 overflow-hidden">
-            {!isMac && panels.preview && (
-              <section style={{ height: layout.pvwH }} className="shrink-0 min-h-[140px] rounded border flex flex-col overflow-hidden ma3-panel-inspector">
-                <div className="h-8 px-2.5 border-b flex items-center justify-between gap-1.5 relative" style={{ background: 'var(--inspector-header)', borderColor: 'var(--inspector-border)' }}>
-                  <div className="absolute top-0 left-0 right-0 h-[2px] pointer-events-none" style={{ background: 'linear-gradient(90deg, #f59e0b, transparent 65%)' }} />
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-[11px] font-semibold px-1.5 h-full flex items-center panel-tab-active">预监</span>
-                    <span className="mono text-[9px] px-1.5 py-0.5 rounded shrink-0" style={{ background: preview.mode === 'idle' ? 'var(--bg-surface)' : 'var(--accent-soft)', color: preview.mode === 'idle' ? 'var(--text-muted)' : 'var(--accent)' }}>
-                      {preview.mode === 'idle' ? '待机' : preview.mode === 'cue' ? '整组 Cue' : '单媒体'}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <span className="text-[11px]" style={{ color: 'var(--text-muted)' }} title="预监静音">🔇</span>
-                    {preview.mode !== 'idle' && (
-                      <button onClick={() => setPreview((p) => ({ ...p, mode: 'idle', mediaId: '', cueIdx: -1, layerIdx: -1 }))} className="px-1.5 py-0.5 text-[10px] pro-btn">停止预监</button>
-                    )}
-                    <button onClick={() => setPanels((p) => ({ ...p, preview: false }))} className="w-5 h-5 flex items-center justify-center rounded hover:bg-white/10 text-[10px]" style={{ color: 'var(--text-muted)' }}>✕</button>
-                  </div>
-                </div>
-                <div className="flex-1 stage-grid relative overflow-hidden min-h-0">
-                  <canvas ref={pvwCanvasRef} className="w-full h-full block" />
-                </div>
-                <div className="h-7 px-2 border-t flex items-center gap-2 shrink-0" style={{ background: 'var(--inspector-header)', borderColor: 'var(--inspector-border)' }}>
-                  <button onClick={() => setPreview((p) => ({ ...p, playing: !p.playing }))} className="cue-act-btn w-6 h-5 text-[10px]" style={{ color: 'var(--accent)' }}>{preview.playing ? '⏸' : '▶'}</button>
-                  <input type="range" min={0} max={60} step={0.25} value={previewElapsedRef.current} onChange={(e) => { previewElapsedRef.current = Number(e.target.value); setPvwTimeDisplay(fmtMS(previewElapsedRef.current)); }} className="pro-slider flex-1" />
-                  <span className="mono text-[10px] shrink-0" style={{ color: 'var(--text-secondary)' }}>{pvwTimeDisplay}</span>
-                </div>
-              </section>
-            )}
+        {/* RIGHT COLUMN: MODULAR ARBITRARILY COMBINABLE WORKSPACE (PREVIEW / INSPECTOR / CUELIST PRO / STATUS) */}
+        {anyRight && (() => {
+          const isPanelVisible = (id: DockPanelId) => (id === 'preview' ? (!isMac && panels.preview) : panels[id]);
+          const visibleDockPanels = rightDockPanels.filter((p) => isPanelVisible(p.id));
+          const col0Panels = visibleDockPanels.filter((p) => p.col === 0);
+          const col1Panels = visibleDockPanels.filter((p) => p.col === 1);
+          const useDualCols = rightDockMode === 'dual' && col0Panels.length > 0 && col1Panels.length > 0;
+          const asideWidth = useDualCols ? Math.max(layout.rightW, 560) : layout.rightW;
 
-            {!isMac && panels.preview && anyRightTabs && <div onMouseDown={(e) => startSplitter('pvw', e)} className="splitter-h" />}
+          const previewBody = (
+            <div className="flex-1 flex flex-col min-h-[150px] overflow-hidden">
+              <div className="flex-1 stage-grid relative overflow-hidden min-h-0">
+                <canvas ref={pvwCanvasRef} className="w-full h-full block" />
+              </div>
+              <div className="h-7 px-2 border-t flex items-center gap-2 shrink-0" style={{ background: 'var(--inspector-header)', borderColor: 'var(--inspector-border)' }}>
+                <button onClick={() => setPreview((p) => ({ ...p, playing: !p.playing }))} className="cue-act-btn w-6 h-5 text-[10px]" style={{ color: 'var(--accent)' }}>{preview.playing ? '⏸' : '▶'}</button>
+                <input type="range" min={0} max={60} step={0.25} value={previewElapsedRef.current} onChange={(e) => { previewElapsedRef.current = Number(e.target.value); setPvwTimeDisplay(fmtMS(previewElapsedRef.current)); }} className="pro-slider flex-1" />
+                <span className="mono text-[10px] shrink-0" style={{ color: 'var(--text-secondary)' }}>{pvwTimeDisplay}</span>
+              </div>
+            </div>
+          );
 
-            {anyRightTabs && (
-              <section className="flex-1 min-h-[160px] rounded border flex flex-col min-h-0 overflow-hidden ma3-panel-inspector">
-                <div className="h-8 px-1.5 border-b flex items-center gap-0.5 relative" style={{ background: 'var(--inspector-header)', borderColor: 'var(--inspector-border)' }}>
-                  <div className="absolute top-0 left-0 right-0 h-[2px] pointer-events-none" style={{ background: 'linear-gradient(90deg, #f59e0b, transparent 65%)' }} />
-                  {panels.inspector && <button onClick={() => setRightTab('inspector')} className={`px-3 h-full text-[11px] font-semibold ${rightTab === 'inspector' ? 'panel-tab-active' : ''}`} style={rightTab !== 'inspector' ? { color: 'var(--text-secondary)' } : undefined}>属性</button>}
-                  {panels.cuelist && <button onClick={() => setRightTab('cuelist')} className={`px-3 h-full text-[11px] font-semibold ${rightTab === 'cuelist' ? 'panel-tab-active' : ''}`} style={rightTab !== 'cuelist' ? { color: 'var(--text-secondary)' } : undefined}>CueList Pro</button>}
-                  {panels.status && <button onClick={() => setRightTab('status')} className={`px-3 h-full text-[11px] font-semibold ${rightTab === 'status' ? 'panel-tab-active' : ''}`} style={rightTab !== 'status' ? { color: 'var(--text-secondary)' } : undefined}>播放状态</button>}
-                </div>
-
-                {/* INSPECTOR TAB */}
-                {rightTab === 'inspector' && (
+          const inspectorBody = (
                   <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
                     {inspectorTarget === 'testmedia' && renderTestPatternEditor(findMedia(selectedMediaId))}
 
@@ -4818,14 +4846,31 @@ export const AppConsole: React.FC = () => {
                       );
                     })()}
                   </div>
-                )}
+          );
 
-                {/* CUELIST PRO TAB (Matches User Reference Design) */}
-                {rightTab === 'cuelist' && (() => {
+          const cuelistBody = (() => {
                   const nextIdx = cues.length > 0 ? (activeCueIdx + 1) % cues.length : 0;
                   const nextCue = cues[nextIdx];
-                  const actPct = activeCue && activeCue.duration > 0 ? Math.min(100, (activeCue.elapsed / activeCue.duration) * 100) : 0;
-                  const actRem = activeCue ? Math.max(0, activeCue.duration - activeCue.elapsed) : 0;
+                  // Compute live elapsed & duration from native telemetry (matches topbar countdown 1:1!)
+                  let liveElapsed = playState === 'stopped' ? 0 : (activeCue?.elapsed || 0);
+                  let liveDur = activeCue?.duration || 0;
+                  if (activeCue && playState !== 'stopped' && nativePortRef.current > 0) {
+                    let bestT = -1;
+                    let bestD = 0;
+                    for (const l of layers) {
+                      if (l.kind === 'label') continue;
+                      if (layerActiveCues[l.id] !== activeCue.id) continue;
+                      const ni = nativeTelemetryRef.current.layers[l.id];
+                      if (ni && ni.hasMedia) {
+                        if (ni.t > bestT) bestT = ni.t;
+                        if (ni.d > bestD) bestD = ni.d;
+                      }
+                    }
+                    if (bestT >= 0) liveElapsed = bestT;
+                    if (bestD > 0) liveDur = bestD;
+                  }
+                  const actPct = liveDur > 0 ? Math.min(100, (liveElapsed / liveDur) * 100) : 0;
+                  const actRem = Math.max(0, liveDur - liveElapsed);
                   const filtered = cues
                     .map((c, idx) => ({ c, idx }))
                     .filter(({ c }) => !cuelistSearch || `${c.title} ${c.name} ${c.note}`.toLowerCase().includes(cuelistSearch.toLowerCase()));
@@ -4853,7 +4898,7 @@ export const AppConsole: React.FC = () => {
                             <div className="h-full rounded-full transition-all" style={{ width: `${playState === 'stopped' ? 0 : actPct}%`, background: activeCue?.color || '#38bdf8' }} />
                           </div>
                           <div className="flex items-center justify-between mono text-[10px]" style={{ color: 'var(--text-secondary)' }}>
-                            <span>已播 {fmtMS(playState === 'stopped' ? 0 : (activeCue?.elapsed || 0))} / 总长 {fmtMS(activeCue?.duration || 0)}</span>
+                            <span>已播 {fmtMS(liveElapsed)} / 总长 {fmtMS(liveDur)}</span>
                             <span style={{ color: 'var(--ok)' }}>{activeCue?.tc || '00:00:00:00'}</span>
                           </div>
                         </div>
@@ -4939,10 +4984,10 @@ export const AppConsole: React.FC = () => {
                       </div>
                     </div>
                   );
-                })()}
+          })();
 
-                {/* PLAYBACK STATUS TAB (NATIVE C++ THROTTLED KEYFRAME SCRUB + EXACT RELEASE SEEK — ZERO MULTI-LAYER FREEZE!) */}
-                {rightTab === 'status' && activeCue && (() => {
+          const statusBody = (() => {
+                  if (!activeCue) return <div className="p-3 text-xs" style={{ color: 'var(--text-muted)' }}>暂无活跃 Cue</div>;
                   const activeLayers = layers.map((l, i) => ({ l, i, cell: getCell(i, activeCueIdx) })).filter((x) => !!x.cell);
                   const seekLayerReal = (layerIndex: number, targetSec: number, fast = false) => {
                     const layer = layers[layerIndex];
@@ -5039,11 +5084,171 @@ export const AppConsole: React.FC = () => {
                       })}
                     </div>
                   );
-                })()}
+          })();
+
+          const panelMeta: Record<DockPanelId, { label: string; body: React.ReactNode }> = {
+            preview: { label: '预监', body: previewBody },
+            inspector: { label: '属性', body: inspectorBody },
+            cuelist: { label: 'CueList Pro', body: cuelistBody },
+            status: { label: '播放状态', body: statusBody }
+          };
+
+          const moveDockPanel = (fromId: DockPanelId, targetId: DockPanelId, targetCol?: 0 | 1) => {
+            if (fromId === targetId && targetCol === undefined) return;
+            setRightDockPanels((prev) => {
+              const src = prev.find((p) => p.id === fromId);
+              if (!src) return prev;
+              const without = prev.filter((p) => p.id !== fromId);
+              const dstIdx = without.findIndex((p) => p.id === targetId);
+              const nextCol = targetCol !== undefined ? targetCol : (dstIdx >= 0 ? without[dstIdx].col : src.col);
+              const moved: DockPanelItem = { ...src, col: nextCol };
+              if (dstIdx >= 0) {
+                without.splice(dstIdx, 0, moved);
+              } else {
+                without.push(moved);
+              }
+              return without;
+            });
+          };
+
+          const renderDockCard = (item: DockPanelItem) => {
+            const meta = panelMeta[item.id];
+            return (
+              <section
+                key={item.id}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (dragDockId && dragDockId !== item.id) {
+                    moveDockPanel(dragDockId, item.id, item.col);
+                    setDragDockId(null);
+                  }
+                }}
+                className={`${item.collapsed ? 'shrink-0' : item.id === 'preview' ? 'flex-[0.95_1_190px] min-h-[160px]' : 'flex-1 min-h-[140px]'} rounded border flex flex-col overflow-hidden ma3-panel-inspector`}>
+                <div
+                  draggable
+                  onDragStart={() => setDragDockId(item.id)}
+                  onDragEnd={() => setDragDockId(null)}
+                  className="h-7 px-2 border-b flex items-center justify-between gap-1.5 relative shrink-0 cursor-grab active:cursor-grabbing select-none"
+                  style={{ background: 'var(--inspector-header)', borderColor: 'var(--inspector-border)' }}>
+                  <div className="absolute top-0 left-0 right-0 h-[2px] pointer-events-none" style={{ background: 'linear-gradient(90deg, #f59e0b, transparent 65%)' }} />
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-[10px] opacity-60" title="拖拽调整顺序或跨列">⋮⋮</span>
+                    <span className="text-[11px] font-semibold truncate">{meta.label}</span>
+                    {item.id === 'preview' && (
+                      <span className="mono text-[9px] px-1.5 py-0.5 rounded shrink-0" style={{ background: preview.mode === 'idle' ? 'var(--bg-surface)' : 'var(--accent-soft)', color: preview.mode === 'idle' ? 'var(--text-muted)' : 'var(--accent)' }}>
+                        {preview.mode === 'idle' ? '待机' : preview.mode === 'cue' ? '整组 Cue' : '单媒体'}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {item.id === 'preview' && (
+                      <>
+                        <span className="text-[10px]" style={{ color: 'var(--text-muted)' }} title="预监静音">🔇</span>
+                        {preview.mode !== 'idle' && (
+                          <button onClick={() => setPreview((p) => ({ ...p, mode: 'idle', mediaId: '', cueIdx: -1, layerIdx: -1 }))} className="px-1 py-0.5 text-[9px] pro-btn">停止</button>
+                        )}
+                      </>
+                    )}
+                    {rightDockMode === 'dual' && (
+                      <button
+                        onClick={() => setRightDockPanels((prev) => prev.map((p) => (p.id === item.id ? { ...p, col: p.col === 0 ? 1 : 0 } : p)))}
+                        className="w-5 h-5 flex items-center justify-center rounded hover:bg-white/10 text-[10px]"
+                        style={{ color: 'var(--text-muted)' }}
+                        title="移到另一列">⇄</button>
+                    )}
+                    <button
+                      onClick={() => setRightDockPanels((prev) => prev.map((p) => (p.id === item.id ? { ...p, collapsed: !p.collapsed } : p)))}
+                      className="w-5 h-5 flex items-center justify-center rounded hover:bg-white/10 text-[10px]"
+                      style={{ color: 'var(--text-muted)' }}
+                      title={item.collapsed ? '展开面板' : '折叠面板'}>{item.collapsed ? '▢' : '—'}</button>
+                    <button
+                      onClick={() => setPanels((p) => ({ ...p, [item.id]: false }))}
+                      className="w-5 h-5 flex items-center justify-center rounded hover:bg-white/10 text-[10px]"
+                      style={{ color: 'var(--text-muted)' }}
+                      title="隐藏面板">✕</button>
+                  </div>
+                </div>
+                {!item.collapsed && meta.body}
               </section>
-            )}
-          </aside>
-        )}
+            );
+          };
+
+          const allChips: Array<{ id: DockPanelId; label: string }> = [
+            ...(!isMac ? [{ id: 'preview' as DockPanelId, label: '预监' }] : []),
+            { id: 'inspector', label: '属性' },
+            { id: 'cuelist', label: 'CueList Pro' },
+            { id: 'status', label: '播放状态' }
+          ];
+
+          return (
+            <aside style={{ width: asideWidth }} className="shrink-0 flex flex-col min-h-0 overflow-hidden gap-1.5">
+              {/* Top Modular Dock Control Bar: Independent Toggle Chips + Single/Dual Layout Switcher */}
+              <div className="h-8 px-1.5 rounded border flex items-center justify-between gap-1 shrink-0" style={{ background: 'var(--inspector-header)', borderColor: 'var(--inspector-border)' }}>
+                <div className="flex items-center gap-1 min-w-0 overflow-x-auto">
+                  {allChips.map((ch) => {
+                    const active = panels[ch.id];
+                    return (
+                      <button
+                        key={ch.id}
+                        onClick={() => setPanels((p) => ({ ...p, [ch.id]: !p[ch.id] }))}
+                        className="px-1.5 py-0.5 rounded text-[10px] font-semibold border whitespace-nowrap transition-colors"
+                        style={active
+                          ? { background: 'rgba(56,152,236,0.2)', borderColor: 'var(--accent)', color: '#e0f2fe' }
+                          : { background: 'var(--bg-input)', borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
+                        {active ? '✓ ' : ''}{ch.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center border rounded p-0.5 shrink-0" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}>
+                  <button
+                    onClick={() => setRightDockMode('single')}
+                    className="px-1.5 py-0.5 rounded text-[10px] font-semibold"
+                    style={rightDockMode === 'single' ? { background: 'var(--accent-solid)', color: '#fff' } : { color: 'var(--text-secondary)' }}>单列</button>
+                  <button
+                    onClick={() => setRightDockMode('dual')}
+                    className="px-1.5 py-0.5 rounded text-[10px] font-semibold"
+                    style={rightDockMode === 'dual' ? { background: 'var(--accent-solid)', color: '#fff' } : { color: 'var(--text-secondary)' }}>双列</button>
+                </div>
+              </div>
+
+              {/* Modular Panel Columns (1-col stack OR 2-col side-by-side) */}
+              {useDualCols ? (
+                <div className="flex-1 flex gap-1.5 min-h-0 overflow-hidden">
+                  <div
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (dragDockId) {
+                        setRightDockPanels((prev) => prev.map((p) => (p.id === dragDockId ? { ...p, col: 0 } : p)));
+                        setDragDockId(null);
+                      }
+                    }}
+                    className="flex-1 min-w-0 flex flex-col gap-1.5 min-h-0 overflow-hidden">
+                    {col0Panels.map(renderDockCard)}
+                  </div>
+                  <div
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (dragDockId) {
+                        setRightDockPanels((prev) => prev.map((p) => (p.id === dragDockId ? { ...p, col: 1 } : p)));
+                        setDragDockId(null);
+                      }
+                    }}
+                    className="flex-1 min-w-0 flex flex-col gap-1.5 min-h-0 overflow-hidden">
+                    {col1Panels.map(renderDockCard)}
+                  </div>
+                </div>
+              ) : (
+                <div className="flex-1 flex flex-col gap-1.5 min-h-0 overflow-hidden">
+                  {visibleDockPanels.map(renderDockCard)}
+                </div>
+              )}
+            </aside>
+          );
+        })()}
       </div>
 
       {/* CONTEXT MENUS */}
@@ -5051,7 +5256,7 @@ export const AppConsole: React.FC = () => {
         <div
           ref={ctxMenuRef}
           onClick={(e) => e.stopPropagation()}
-          className={`fixed z-50 w-52 border rounded shadow-2xl py-1 text-xs ${ctxMenu.kind === 'layer' ? 'overflow-visible' : 'max-h-[calc(100vh-16px)] overflow-y-auto'}`}
+          className={`fixed z-50 w-52 border rounded shadow-2xl py-1 text-xs ${(ctxMenu.kind === 'layer' || ctxMenu.kind === 'stageScreen' || ctxMenu.kind === 'stageLayer') ? 'overflow-visible' : 'max-h-[calc(100vh-16px)] overflow-y-auto'}`}
           style={{
             left: ctxMenuPos.left,
             top: ctxMenuPos.top,
@@ -5363,20 +5568,42 @@ export const AppConsole: React.FC = () => {
                   </button>
                 )}
                 <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
-                <div className="px-3 py-1 text-[10px] font-semibold tracking-wide" style={{ color: 'var(--text-muted)' }}>预览画质（仅预览，不影响输出）</div>
-                {([
-                  ['full', 'Full · 原画 1:1'],
-                  ['half', '1/2 · 均衡高清'],
-                  ['quarter', '1/4 · 性能流畅']
-                ] as const).map(([qVal, qLabel]) => (
+                <div
+                  className="relative"
+                  onMouseEnter={() => setStageQualitySubOpen(true)}
+                  onMouseLeave={() => setStageQualitySubOpen(false)}>
                   <button
-                    key={qVal}
-                    onClick={() => { setStagePreviewQuality(qVal); showToastMsg(`舞台预览画质已切换：${qLabel}`); setCtxMenu(null); }}
-                    className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20 flex items-center gap-2">
-                    <span className="w-3 text-center font-bold" style={{ color: 'var(--accent)' }}>{stagePreviewQuality === qVal ? '✓' : ''}</span>
-                    <span>{qLabel}</span>
+                    onClick={() => setStageQualitySubOpen((o) => !o)}
+                    className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20 flex items-center justify-between">
+                    <span>预览画质</span>
+                    <span className="flex items-center gap-1 text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                      <span className="mono" style={{ color: 'var(--accent)' }}>
+                        {stagePreviewQuality === 'full' ? 'Full' : stagePreviewQuality === 'quarter' ? '1/4' : '1/2'}
+                      </span>
+                      <span>▸</span>
+                    </span>
                   </button>
-                ))}
+                  {stageQualitySubOpen && (
+                    <div
+                      className="absolute left-full top-0 ml-0.5 w-48 border rounded shadow-2xl py-1 text-xs z-50"
+                      style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }}>
+                      <div className="px-3 py-1 text-[10px]" style={{ color: 'var(--text-muted)' }}>仅影响预览，不影响大屏输出</div>
+                      {([
+                        ['full', 'Full · 原画 1:1'],
+                        ['half', '1/2 · 均衡高清'],
+                        ['quarter', '1/4 · 性能流畅']
+                      ] as const).map(([qVal, qLabel]) => (
+                        <button
+                          key={qVal}
+                          onClick={() => { setStagePreviewQuality(qVal); showToastMsg(`舞台预览画质已切换：${qLabel}`); setCtxMenu(null); }}
+                          className="w-full px-3 py-1.5 text-left hover:bg-sky-500/20 flex items-center gap-2">
+                          <span className="w-3 text-center font-bold" style={{ color: 'var(--accent)' }}>{stagePreviewQuality === qVal ? '✓' : ''}</span>
+                          <span>{qLabel}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
                 {screens[selectedScreenIdx] && (
                   <>
                     <div className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
