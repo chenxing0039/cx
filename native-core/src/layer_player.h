@@ -87,7 +87,9 @@ public:
   std::string queryAudioDeviceListJson() const;
 
   void syncAudioAndSpeed(float masterVolume, bool extraMute = false, float cellVol = 100.0f, float cellSpeed = 1.0f, bool cellLoop = true);
+  void setDriftSpeedFactor(double factor) { driftSpeedFactor_ = factor; }
   void updateAndRenderToFbo();
+  void reportSwap();
 
   GLuint textureId() const { return tex_; }
   int texWidth() const { return fboW_; }
@@ -122,6 +124,8 @@ private:
   GLuint tex_ = 0;
   int fboW_ = 0;
   int fboH_ = 0;
+  int obsVideoW_ = 0;
+  int obsVideoH_ = 0;
 
   bool hasMedia_ = false;
   bool hasFrame_ = false;
@@ -129,12 +133,13 @@ private:
   bool eofReached_ = false;
   double timePos_ = 0.0;
   double duration_ = 0.0;
+  double driftSpeedFactor_ = 1.0;
 
   // Cached last-applied audio/speed values so we NEVER spam mpv properties every frame
   bool lastAppliedMuted_ = true;
   double lastAppliedVol_ = -1.0;
   double lastAppliedSpeed_ = -1.0;
-  bool lastAppliedLoop_ = true;
+  bool lastAppliedLoop_ = false;
 
   std::string filePath_;
   std::string fileName_;

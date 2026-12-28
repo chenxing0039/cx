@@ -12,6 +12,23 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+using SvpSock = SOCKET;
+static constexpr SvpSock kInvalidSock = INVALID_SOCKET;
+static inline void closeSvpSock(SvpSock s) { closesocket(s); }
+static constexpr int kSendFlags = 0;
+#else
+#include <csignal>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+using SvpSock = int;
+static constexpr SvpSock kInvalidSock = -1;
+static inline void closeSvpSock(SvpSock s) { ::close(s); }
+#ifdef MSG_NOSIGNAL
+static constexpr int kSendFlags = MSG_NOSIGNAL;
+#else
+static constexpr int kSendFlags = 0;
+#endif
 #endif
 
 namespace svp {
@@ -26,27 +43,34 @@ bool PreviewHttpServer::start() {
 #ifdef _WIN32
   WSADATA wsa{};
   WSAStartup(MAKEWORD(2, 2), &wsa);
+#else
+  std::signal(SIGPIPE, SIG_IGN);
+#endif
 
-  SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-  if (s == INVALID_SOCKET) return false;
+  SvpSock s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (s == kInvalidSock) return false;
 
   sockaddr_in addr{};
   addr.sin_family = AF_INET;
   addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   addr.sin_port = htons(0); // Ephemeral free port
 
-  if (bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == SOCKET_ERROR) {
-    closesocket(s);
+  if (::bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+    closeSvpSock(s);
     return false;
   }
 
   sockaddr_in bound{};
+#ifdef _WIN32
   int boundLen = sizeof(bound);
-  getsockname(s, reinterpret_cast<sockaddr*>(&bound), &boundLen);
+#else
+  socklen_t boundLen = sizeof(bound);
+#endif
+  ::getsockname(s, reinterpret_cast<sockaddr*>(&bound), &boundLen);
   port_ = ntohs(bound.sin_port);
 
-  if (listen(s, 8) == SOCKET_ERROR) {
-    closesocket(s);
+  if (::listen(s, 8) != 0) {
+    closeSvpSock(s);
     return false;
   }
 
@@ -55,19 +79,18 @@ bool PreviewHttpServer::start() {
   acceptThread_ = std::thread(&PreviewHttpServer::acceptLoop, this);
   encodeThread_ = std::thread(&PreviewHttpServer::encodeLoop, this);
   return true;
-#else
-  return false;
-#endif
 }
 
 void PreviewHttpServer::stop() {
   running_.store(false);
-#ifdef _WIN32
   if (listenSock_ != ~uintptr_t(0)) {
-    closesocket(static_cast<SOCKET>(listenSock_));
+    SvpSock s = static_cast<SvpSock>(listenSock_);
+#ifndef _WIN32
+    ::shutdown(s, SHUT_RDWR);
+#endif
+    closeSvpSock(s);
     listenSock_ = ~uintptr_t(0);
   }
-#endif
   if (acceptThread_.joinable()) acceptThread_.join();
   if (encodeThread_.joinable()) encodeThread_.join();
 }
@@ -114,7 +137,7 @@ void PreviewHttpServer::encodeLoop() {
     if (sw > 0 && sh > 0 && !workRgb.empty()) {
       workJpg.clear();
       stbi_flip_vertically_on_write(1); // OpenGL glReadPixels is bottom-up -> flip to top-down JPEG!
-      stbi_write_jpg_to_func(jpgWriteCallback, &workJpg, sw, sh, 3, workRgb.data(), 76);
+      stbi_write_jpg_to_func(jpgWriteCallback, &workJpg, sw, sh, 3, workRgb.data(), 74);
       {
         std::lock_guard<std::mutex> lk(jpgMtx_);
         jpgStage_.swap(workJpg);
@@ -153,26 +176,27 @@ void PreviewHttpServer::encodeLoop() {
 }
 
 void PreviewHttpServer::acceptLoop() {
-#ifdef _WIN32
   while (running_.load()) {
-    SOCKET c = accept(static_cast<SOCKET>(listenSock_), nullptr, nullptr);
-    if (c == INVALID_SOCKET) {
+    SvpSock c = ::accept(static_cast<SvpSock>(listenSock_), nullptr, nullptr);
+    if (c == kInvalidSock) {
       if (!running_.load()) break;
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
       continue;
     }
+#ifdef SO_NOSIGPIPE
+    int one = 1;
+    ::setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
     std::thread(&PreviewHttpServer::clientThread, this, static_cast<uintptr_t>(c)).detach();
   }
-#endif
 }
 
 void PreviewHttpServer::clientThread(uintptr_t clientSock) {
-#ifdef _WIN32
-  SOCKET c = static_cast<SOCKET>(clientSock);
+  SvpSock c = static_cast<SvpSock>(clientSock);
   char reqBuf[1024] = { 0 };
-  int n = recv(c, reqBuf, sizeof(reqBuf) - 1, 0);
+  int n = static_cast<int>(::recv(c, reqBuf, sizeof(reqBuf) - 1, 0));
   if (n <= 0) {
-    closesocket(c);
+    closeSvpSock(c);
     return;
   }
 
@@ -186,7 +210,7 @@ void PreviewHttpServer::clientThread(uintptr_t clientSock) {
     "Cache-Control: no-cache, no-store, must-revalidate\r\n"
     "Access-Control-Allow-Origin: *\r\n"
     "Connection: close\r\n\r\n";
-  send(c, hdr, static_cast<int>(std::strlen(hdr)), 0);
+  ::send(c, hdr, static_cast<int>(std::strlen(hdr)), kSendFlags);
 
   uint64_t lastSeq = 0;
   std::vector<uint8_t> frameCopy;
@@ -206,16 +230,16 @@ void PreviewHttpServer::clientThread(uintptr_t clientSock) {
       int phLen = std::snprintf(partHdr, sizeof(partHdr),
         "--svpframe\r\nContent-Type: image/jpeg\r\nContent-Length: %zu\r\n\r\n",
         frameCopy.size());
-      if (send(c, partHdr, phLen, 0) <= 0) break;
+      if (::send(c, partHdr, phLen, kSendFlags) <= 0) break;
       int sent = 0;
       int total = static_cast<int>(frameCopy.size());
       while (sent < total) {
-        int r = send(c, reinterpret_cast<const char*>(frameCopy.data() + sent), total - sent, 0);
+        int r = static_cast<int>(::send(c, reinterpret_cast<const char*>(frameCopy.data() + sent), total - sent, kSendFlags));
         if (r <= 0) { sent = -1; break; }
         sent += r;
       }
       if (sent < 0) break;
-      if (send(c, "\r\n", 2, 0) <= 0) break;
+      if (::send(c, "\r\n", 2, kSendFlags) <= 0) break;
     } else {
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
@@ -223,10 +247,7 @@ void PreviewHttpServer::clientThread(uintptr_t clientSock) {
 
   if (isPreview) --previewClients_;
   else --stageClients_;
-  closesocket(c);
-#else
-  (void)clientSock;
-#endif
+  closeSvpSock(c);
 }
 
 } // namespace svp

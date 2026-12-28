@@ -73,7 +73,8 @@ export function getMediaElement(
   speed: number,
   silentPreview = false,
   forceMutedOutput = false,
-  layerKey = ''
+  layerKey = '',
+  loop = false
 ): HTMLVideoElement | HTMLImageElement | null {
   if (!media.mediaUrl) return null;
   if (media.type === 'image') {
@@ -93,12 +94,14 @@ export function getMediaElement(
     if (!vid) {
       vid = document.createElement('video');
       vid.src = media.mediaUrl;
-      vid.loop = true;
+      vid.loop = silentPreview ? true : loop;
       vid.playsInline = true;
       vid.preload = 'auto';
       if (!silentPreview && !forceMutedOutput) attachMediaToAnalyser(vid);
       videoPool.set(key, vid);
     }
+    const wantLoop = silentPreview ? true : loop;
+    if (vid.loop !== wantLoop) vid.loop = wantLoop;
     const isSilent = silentPreview || forceMutedOutput;
     const wantMuted = isSilent ? true : muted;
     if (vid.muted !== wantMuted) vid.muted = wantMuted;
@@ -110,7 +113,7 @@ export function getMediaElement(
     if (Math.abs(vid.playbackRate - targetRate) > 0.005) {
       vid.playbackRate = targetRate;
     }
-    if (playing && vid.paused) {
+    if (playing && vid.paused && (wantLoop || !vid.ended)) {
       if (!isSilent && audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
       vid.play().catch(() => {});
     }
@@ -123,16 +126,17 @@ export function getMediaElement(
     if (!aud) {
       aud = document.createElement('audio');
       aud.src = media.mediaUrl;
-      aud.loop = true;
+      aud.loop = loop;
       aud.preload = 'auto';
       attachMediaToAnalyser(aud);
       audioPool.set(aKey, aud);
     }
+    if (aud.loop !== loop) aud.loop = loop;
     if (aud.muted !== muted) aud.muted = muted;
     const wantVol = Math.max(0, Math.min(1, volume));
     if (Math.abs(aud.volume - wantVol) > 0.005) aud.volume = wantVol;
     if (Math.abs(aud.playbackRate - (speed || 1)) > 0.005) aud.playbackRate = speed || 1;
-    if (playing && aud.paused) {
+    if (playing && aud.paused && (loop || !aud.ended)) {
       if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
       aud.play().catch(() => {});
     }
@@ -198,12 +202,12 @@ export function syncMultiLayerPlayback(activeKeys: string[]) {
   if (now - lastMultiSyncMs < 320) return;
   lastMultiSyncMs = now;
 
-  // Pick first playing ready video as reference clock
+  // Pick first actively playing, non-ended ready video as reference clock
   let refVideo: HTMLVideoElement | null = null;
   let refKey = '';
   for (const k of activeKeys) {
     const v = videoPool.get(k);
-    if (v && !v.paused && !v.seeking && v.readyState >= 2 && Number.isFinite(v.duration) && v.duration > 1) {
+    if (v && !v.paused && !v.ended && !v.seeking && v.readyState >= 2 && Number.isFinite(v.duration) && v.duration > 1) {
       refVideo = v;
       refKey = k;
       break;
@@ -215,14 +219,22 @@ export function syncMultiLayerPlayback(activeKeys: string[]) {
   for (const k of activeKeys) {
     if (k === refKey) continue;
     const v = videoPool.get(k);
-    if (!v || v.paused || v.seeking || v.readyState < 2 || !Number.isFinite(v.duration) || v.duration <= 1) continue;
-    const target = refTime % v.duration;
+    if (!v || v.paused || v.ended || v.seeking || v.readyState < 2 || !Number.isFinite(v.duration) || v.duration <= 1) continue;
+    const target = v.loop ? (refTime % v.duration) : refTime;
+    if (!v.loop && refTime >= v.duration - 0.25) {
+      rateOverrides.delete(k);
+      continue;
+    }
+    if (target >= v.duration - 0.25 || v.currentTime >= v.duration - 0.25) {
+      rateOverrides.delete(k);
+      continue;
+    }
     const drift = target - v.currentTime;
     const absDrift = Math.abs(drift);
-    if (absDrift > 0.35 && absDrift < v.duration - 0.35) {
+    if (absDrift > 0.45 && absDrift < v.duration - 0.35) {
       try { v.currentTime = target; } catch { /* ignore */ }
       rateOverrides.delete(k);
-    } else if (absDrift > 0.06 && absDrift <= 0.35) {
+    } else if (absDrift > 0.06 && absDrift <= 0.45) {
       const nudge = Math.max(0.95, Math.min(1.05, 1 + drift * 0.25));
       rateOverrides.set(k, nudge);
       if (Math.abs(v.playbackRate - nudge) > 0.005) v.playbackRate = nudge;
@@ -310,14 +322,22 @@ export function syncVideoPoolTimes(times?: Record<string, number>, hold = false,
   });
 }
 
+let _patOffscreen: HTMLCanvasElement | null = null;
+function getPatternOffscreen(w: number, h: number): HTMLCanvasElement {
+  if (!_patOffscreen) _patOffscreen = document.createElement('canvas');
+  if (_patOffscreen.width !== w) _patOffscreen.width = w;
+  if (_patOffscreen.height !== h) _patOffscreen.height = h;
+  return _patOffscreen;
+}
+
 export function drawScaledSource(
   ctx: CanvasRenderingContext2D,
-  source: HTMLVideoElement | HTMLImageElement,
+  source: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement,
   dx: number, dy: number, dw: number, dh: number,
   scaleMode: ScaleMode
 ) {
-  const sw = source instanceof HTMLVideoElement ? source.videoWidth : source.naturalWidth;
-  const sh = source instanceof HTMLVideoElement ? source.videoHeight : source.naturalHeight;
+  const sw = source instanceof HTMLVideoElement ? source.videoWidth : source instanceof HTMLCanvasElement ? source.width : source.naturalWidth;
+  const sh = source instanceof HTMLVideoElement ? source.videoHeight : source instanceof HTMLCanvasElement ? source.height : source.naturalHeight;
   if (!sw || !sh) return;
 
   if (scaleMode === 'stretch') {
@@ -545,16 +565,18 @@ export function renderLayerContent(
     cell.speed,
     opts.silentPreview,
     opts.forceMutedOutput,
-    layer.id
+    layer.id,
+    cell.playMode === 'loop'
   );
 
   const drawCoreContent = (targetCtx: CanvasRenderingContext2D, tw: number, th: number) => {
-    const cT = (cell.crop.top / 100) * th;
-    const cB = (cell.crop.bottom / 100) * th;
-    const cL = (cell.crop.left / 100) * tw;
-    const cR = (cell.crop.right / 100) * tw;
-    const visW = Math.max(2, tw - cL - cR);
-    const visH = Math.max(2, th - cT - cB);
+    const cT = (Math.min(100, Math.max(0, cell.crop.top)) / 100) * th;
+    const cB = (Math.min(100, Math.max(0, cell.crop.bottom)) / 100) * th;
+    const cL = (Math.min(100, Math.max(0, cell.crop.left)) / 100) * tw;
+    const cR = (Math.min(100, Math.max(0, cell.crop.right)) / 100) * tw;
+    const visW = tw - cL - cR;
+    const visH = th - cT - cB;
+    if (visW <= 0.5 || visH <= 0.5) return;
 
     targetCtx.save();
     targetCtx.beginPath();
@@ -564,11 +586,21 @@ export function renderLayerContent(
     const gammaBright = Math.round(cell.color.brightness * ((cell.color.gamma || 2.2) / 2.2));
     targetCtx.filter = `brightness(${gammaBright}%) contrast(${cell.color.contrast}%) saturate(${cell.color.saturation}%) hue-rotate(${cell.color.hue}deg)`;
 
+    const mode = cell.scaleMode !== 'fit' ? cell.scaleMode : layer.scaleMode;
     if (domMedia) {
-      const mode = cell.scaleMode !== 'fit' ? cell.scaleMode : layer.scaleMode;
       drawScaledSource(targetCtx, domMedia, 0, 0, tw, th, mode);
     } else if (media.pattern) {
-      drawTestPattern(targetCtx, media, tw, th, opts.phaseSec);
+      // Canonical 16:9 source canvas so built-in test patterns respect Fit / Fill / Stretch in 1:2 side wings
+      const patW = 1280, patH = 720;
+      const patCanvas = getPatternOffscreen(patW, patH);
+      const pCtx = patCanvas.getContext('2d');
+      if (pCtx) {
+        pCtx.clearRect(0, 0, patW, patH);
+        drawTestPattern(pCtx, media, patW, patH, opts.phaseSec);
+        drawScaledSource(targetCtx, patCanvas, 0, 0, tw, th, mode);
+      } else {
+        drawTestPattern(targetCtx, media, tw, th, opts.phaseSec);
+      }
     } else if (!media.mediaUrl) {
       const grad = targetCtx.createLinearGradient(0, 0, tw, th);
       grad.addColorStop(0, media.colorA || '#0284c7');
@@ -582,50 +614,64 @@ export function renderLayerContent(
     if (kt) { targetCtx.fillStyle = kt; targetCtx.fillRect(cL, cT, visW, visH); }
 
     if (hasFeather) {
+      const smoother = (u: number) => u * u * u * (u * (u * 6 - 15) + 10);
+      const STEPS = 12;
       if (useAlphaFeather) {
-        // True alpha feathering starting from the CROPPED edges inward (0..100%)
+        // Full-span destination-in mask with 5th-order Smootherstep: zero Mach-band seam, opposite edge 100% opaque!
         targetCtx.globalCompositeOperation = 'destination-in';
         if (fTop > 0.1) {
-          const fh = (fTop / 100) * visH;
-          const g = targetCtx.createLinearGradient(0, cT, 0, cT + fh);
-          g.addColorStop(0, 'rgba(0,0,0,0)');
-          g.addColorStop(1, 'rgba(0,0,0,1)');
+          const frac = Math.min(1, fTop / 100);
+          const g = targetCtx.createLinearGradient(0, cT, 0, cT + visH);
+          for (let i = 0; i <= STEPS; i++) {
+            const u = i / STEPS;
+            g.addColorStop(u * frac, `rgba(0,0,0,${smoother(u).toFixed(4)})`);
+          }
+          if (frac < 1) g.addColorStop(1, 'rgba(0,0,0,1)');
           targetCtx.fillStyle = g;
-          targetCtx.fillRect(cL, cT, visW, fh);
+          targetCtx.fillRect(cL, cT, visW, visH);
         }
         if (fBot > 0.1) {
-          const fh = (fBot / 100) * visH;
-          const yBot = cT + visH;
-          const g = targetCtx.createLinearGradient(0, yBot, 0, yBot - fh);
-          g.addColorStop(0, 'rgba(0,0,0,0)');
-          g.addColorStop(1, 'rgba(0,0,0,1)');
+          const frac = Math.min(1, fBot / 100);
+          const g = targetCtx.createLinearGradient(0, cT + visH, 0, cT);
+          for (let i = 0; i <= STEPS; i++) {
+            const u = i / STEPS;
+            g.addColorStop(u * frac, `rgba(0,0,0,${smoother(u).toFixed(4)})`);
+          }
+          if (frac < 1) g.addColorStop(1, 'rgba(0,0,0,1)');
           targetCtx.fillStyle = g;
-          targetCtx.fillRect(cL, yBot - fh, visW, fh);
+          targetCtx.fillRect(cL, cT, visW, visH);
         }
         if (fLeft > 0.1) {
-          const fw = (fLeft / 100) * visW;
-          const g = targetCtx.createLinearGradient(cL, 0, cL + fw, 0);
-          g.addColorStop(0, 'rgba(0,0,0,0)');
-          g.addColorStop(1, 'rgba(0,0,0,1)');
+          const frac = Math.min(1, fLeft / 100);
+          const g = targetCtx.createLinearGradient(cL, 0, cL + visW, 0);
+          for (let i = 0; i <= STEPS; i++) {
+            const u = i / STEPS;
+            g.addColorStop(u * frac, `rgba(0,0,0,${smoother(u).toFixed(4)})`);
+          }
+          if (frac < 1) g.addColorStop(1, 'rgba(0,0,0,1)');
           targetCtx.fillStyle = g;
-          targetCtx.fillRect(cL, cT, fw, visH);
+          targetCtx.fillRect(cL, cT, visW, visH);
         }
         if (fRight > 0.1) {
-          const fw = (fRight / 100) * visW;
-          const xRight = cL + visW;
-          const g = targetCtx.createLinearGradient(xRight, 0, xRight - fw, 0);
-          g.addColorStop(0, 'rgba(0,0,0,0)');
-          g.addColorStop(1, 'rgba(0,0,0,1)');
+          const frac = Math.min(1, fRight / 100);
+          const g = targetCtx.createLinearGradient(cL + visW, 0, cL, 0);
+          for (let i = 0; i <= STEPS; i++) {
+            const u = i / STEPS;
+            g.addColorStop(u * frac, `rgba(0,0,0,${smoother(u).toFixed(4)})`);
+          }
+          if (frac < 1) g.addColorStop(1, 'rgba(0,0,0,1)');
           targetCtx.fillStyle = g;
-          targetCtx.fillRect(xRight - fw, cT, fw, visH);
+          targetCtx.fillRect(cL, cT, visW, visH);
         }
       } else {
-        // Default black feathering starting from the CROPPED edges inward (0..100%)
+        // Default black feathering with 5th-order Smootherstep starting from the CROPPED edges inward (0..100%)
         if (fTop > 0.1) {
           const fh = (fTop / 100) * visH;
           const g = targetCtx.createLinearGradient(0, cT, 0, cT + fh);
-          g.addColorStop(0, 'rgba(0,0,0,1)');
-          g.addColorStop(1, 'rgba(0,0,0,0)');
+          for (let i = 0; i <= STEPS; i++) {
+            const u = i / STEPS;
+            g.addColorStop(u, `rgba(0,0,0,${(1 - smoother(u)).toFixed(4)})`);
+          }
           targetCtx.fillStyle = g;
           targetCtx.fillRect(cL, cT, visW, fh);
         }
@@ -633,16 +679,20 @@ export function renderLayerContent(
           const fh = (fBot / 100) * visH;
           const yBot = cT + visH;
           const g = targetCtx.createLinearGradient(0, yBot, 0, yBot - fh);
-          g.addColorStop(0, 'rgba(0,0,0,1)');
-          g.addColorStop(1, 'rgba(0,0,0,0)');
+          for (let i = 0; i <= STEPS; i++) {
+            const u = i / STEPS;
+            g.addColorStop(u, `rgba(0,0,0,${(1 - smoother(u)).toFixed(4)})`);
+          }
           targetCtx.fillStyle = g;
           targetCtx.fillRect(cL, yBot - fh, visW, fh);
         }
         if (fLeft > 0.1) {
           const fw = (fLeft / 100) * visW;
           const g = targetCtx.createLinearGradient(cL, 0, cL + fw, 0);
-          g.addColorStop(0, 'rgba(0,0,0,1)');
-          g.addColorStop(1, 'rgba(0,0,0,0)');
+          for (let i = 0; i <= STEPS; i++) {
+            const u = i / STEPS;
+            g.addColorStop(u, `rgba(0,0,0,${(1 - smoother(u)).toFixed(4)})`);
+          }
           targetCtx.fillStyle = g;
           targetCtx.fillRect(cL, cT, fw, visH);
         }
@@ -650,8 +700,10 @@ export function renderLayerContent(
           const fw = (fRight / 100) * visW;
           const xRight = cL + visW;
           const g = targetCtx.createLinearGradient(xRight, 0, xRight - fw, 0);
-          g.addColorStop(0, 'rgba(0,0,0,1)');
-          g.addColorStop(1, 'rgba(0,0,0,0)');
+          for (let i = 0; i <= STEPS; i++) {
+            const u = i / STEPS;
+            g.addColorStop(u, `rgba(0,0,0,${(1 - smoother(u)).toFixed(4)})`);
+          }
           targetCtx.fillStyle = g;
           targetCtx.fillRect(xRight - fw, cT, fw, visH);
         }

@@ -45,11 +45,11 @@ import {
 } from '../engine/ltcGenerator';
 import { MidiManager } from '../engine/midiController';
 
-// Dynamic native stage coordinate bounding box (snapped to 1920x1080 blocks, min 3840x2160, max 15360x8640)
+// Dynamic native stage coordinate bounding box (snapped to 1920x1080 blocks, min 1920x1080, max 15360x8640 — keeps FBO small for single-HD setups)
 // Ensures 3rd & 4th side-by-side screens (x=3840, x=5760, etc.) NEVER get clipped on Windows/macOS!
 function computeNativeStageSize(screens: ScreenConfig[], layers: LayerConfig[]): { stageW: number; stageH: number } {
-  let maxX = 3840;
-  let maxY = 2160;
+  let maxX = 1920;
+  let maxY = 1080;
   screens.forEach((s) => {
     maxX = Math.max(maxX, s.x + s.w);
     maxY = Math.max(maxY, s.y + s.h);
@@ -60,8 +60,8 @@ function computeNativeStageSize(screens: ScreenConfig[], layers: LayerConfig[]):
       maxY = Math.max(maxY, l.y + l.h);
     }
   });
-  const stageW = Math.min(15360, Math.max(3840, Math.ceil(maxX / 1920) * 1920));
-  const stageH = Math.min(8640, Math.max(2160, Math.ceil(maxY / 1080) * 1080));
+  const stageW = Math.min(15360, Math.max(1920, Math.ceil(maxX / 1920) * 1920));
+  const stageH = Math.min(8640, Math.max(1080, Math.ceil(maxY / 1080) * 1080));
   return { stageW, stageH };
 }
 
@@ -196,7 +196,9 @@ const INITIAL_TEST_MEDIA: MediaItem[] = [
   { id: 't7', name: '频闪同步测试', type: 'video', codec: '', duration: 60, res: '3840×2160', path: '', hasAudio: false, pattern: 'strobe', params: { freq: 4.0, duty: 50, color: '#ffffff', bgColor: '#000000' } },
   { id: 't8', name: '雷达扫描', type: 'video', codec: '', duration: 60, res: '3840×2160', path: '', hasAudio: false, pattern: 'radar', params: { direction: 'sector', speed: 0.45, trail: 58, color: '#22d3ee' } },
   { id: 't9', name: '动态呼吸渐变', type: 'video', codec: '', duration: 60, res: '3840×2160', path: '', hasAudio: false, pattern: 'breathe', params: { speed: 0.35, depth: 22, colors: ['#0ea5e9', '#6366f1', '#ec4899', '#f59e0b', '#10b981'] } },
-  { id: 't6', name: '左右声道 · 440Hz / 880Hz', type: 'audio', codec: 'PCM', duration: 60, res: '48kHz', path: '', hasAudio: true, pattern: 'audio', params: {} }
+  { id: 'ta1', name: '左右声道测试 · L/R 立体声', type: 'audio', codec: 'PCM WAV', duration: 16, res: '48kHz 立体声', path: '', hasAudio: true, audioCodec: 'pcm_s16le', params: {} },
+  { id: 'ta2', name: '试音音乐 01 · Stage Ambient', type: 'audio', codec: 'PCM WAV', duration: 16, res: '48kHz 立体声', path: '', hasAudio: true, audioCodec: 'pcm_s16le', params: {} },
+  { id: 'ta3', name: '试音音乐 02 · Warm Groove', type: 'audio', codec: 'PCM WAV', duration: 16, res: '48kHz 立体声', path: '', hasAudio: true, audioCodec: 'pcm_s16le', params: {} }
 ];
 
 const DEFAULT_LAYOUT = { leftW: 268, rightW: 342, stagePct: 52, pvwH: 215 };
@@ -546,10 +548,36 @@ export const AppConsole: React.FC = () => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
+  const [cdTrackW, setCdTrackW] = useState<number>(720);
+
+  useEffect(() => {
+    const el = cdTrackRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const updateW = () => {
+      if (el.clientWidth > 0) setCdTrackW(el.clientWidth);
+    };
+    updateW();
+    const ro = new ResizeObserver(updateW);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [platform]);
+
   useEffect(() => {
     window.svpApi?.getEnv().then((env) => {
       setPlatform(env.platform);
       setDisplays(env.displays);
+      const ba = env.builtinAudio;
+      if (ba) {
+        const map: Record<string, { path: string; mediaUrl: string; sizeBytes?: number } | null | undefined> = {
+          ta1: ba.lrTest,
+          ta2: ba.soundcheck,
+          ta3: ba.groove
+        };
+        setTestMedia((prev) => prev.map((m) => {
+          const f = map[m.id];
+          return f ? { ...m, path: f.path, mediaUrl: f.mediaUrl, sizeBytes: f.sizeBytes ?? m.sizeBytes, format: 'wav' } : m;
+        }));
+      }
       if (env.platform === 'darwin') {
         setPanels((p) => ({ ...p, preview: false }));
       }
@@ -756,7 +784,12 @@ export const AppConsole: React.FC = () => {
         rotation: l.rotation, scaleMode: l.scaleMode, blendMode: l.blendMode,
         color: l.color, feather: l.feather, featherAlpha: !!l.featherAlpha, keying: l.keying
       })),
-      cells: st.cells,
+      cells: Object.fromEntries(
+        Object.entries(st.cells).map(([k, c]) => [
+          k,
+          { ...c, trimIn: c.inPoint || 0, trimOut: c.outPoint || 0 }
+        ])
+      ),
       media: st.allMedia.map((m) => {
         const po = m.params || {};
         const rDir = po.direction ?? po.radarMode ?? 'horizontal';
@@ -855,7 +888,7 @@ export const AppConsole: React.FC = () => {
   useEffect(() => {
     if (!outputsActive || nativePort > 0) return;
     window.svpApi?.syncOutputs(buildOutputPayload(false));
-  }, [outputsActive, nativePort, screens, layers, cells, allMedia, cues, activeCueIdx, playState, hold, blackout, masterBrightness, masterVolume]);
+  }, [outputsActive, nativePort, screens, layers, cells, allMedia, cues, activeCueIdx, playState, hold, blackout, masterBrightness, masterVolume, soloLayerId]);
 
   useEffect(() => {
     if (!outputsActive || nativePort > 0) return;
@@ -879,7 +912,16 @@ export const AppConsole: React.FC = () => {
   };
   const getCell = (lIdx: number, cIdx: number) => cells[cellKey(lIdx, cIdx)];
   const findMedia = (id: string) => allMedia.find((m) => m.id === id) || null;
-  const isCellPlaying = (lIdx: number, cIdx: number) => playState === 'playing' && cIdx === activeCueIdx && !!getCell(lIdx, cIdx);
+  const isMediaCompatibleWithLayer = (layer: LayerConfig | undefined, media: MediaItem | null | undefined): boolean => {
+    if (!layer || !media || layer.kind === 'label') return false;
+    if (layer.kind === 'audio') return media.type === 'audio';
+    return media.type !== 'audio';
+  };
+  const isCellPlaying = (lIdx: number, cIdx: number) =>
+    playState === 'playing' &&
+    cIdx === activeCueIdx &&
+    !!getCell(lIdx, cIdx) &&
+    (!soloLayerId || layers[lIdx]?.id === soloLayerId);
 
   const getCueMediaUrls = (cIdx: number): Set<string> => {
     const urls = new Set<string>();
@@ -915,6 +957,8 @@ export const AppConsole: React.FC = () => {
     const media = st.allMedia.find((m) => m.id === cell.mediaId) || null;
     if (!media) return;
 
+    stateRef.current.soloLayerId = layer.id;
+    stateRef.current.activeCueIdx = cIdx;
     setSoloLayerId(layer.id);
     setActiveCueIdx(cIdx);
     setCues((prev) => prev.map((c, i) => (i === cIdx ? { ...c, elapsed: 0 } : c)));
@@ -1143,27 +1187,10 @@ export const AppConsole: React.FC = () => {
         }).catch(() => {});
         if (nativePortRef.current > 0) return;
       }
-      if (item.type === 'video' && item.needsDecode && item.path) {
-        setUserMedia((prev) => prev.map((m) => (m.id === item.id ? { ...m, decoding: true } : m)));
-        showToastMsg(`正在解码 ${item.codec}：${item.name}…`);
-        window.svpApi?.prepareProMedia({ filePath: item.path, hasAlpha: !!item.hasAlpha }).then((res) => {
-          if (res?.ok && res.mediaUrl) {
-            setUserMedia((prev) => prev.map((m) => (m.id === item.id ? {
-              ...m,
-              mediaUrl: res.mediaUrl,
-              thumbUrl: res.thumbUrl || m.thumbUrl,
-              decoding: false,
-              needsDecode: false
-            } : m)));
-            probeVideoThumbAndMeta(item.id, res.mediaUrl, item.duration);
-            showToastMsg(`${item.codec} 解码就绪：${item.name}`);
-          } else {
-            setUserMedia((prev) => prev.map((m) => (m.id === item.id ? { ...m, decoding: false } : m)));
-            showToastMsg(`${item.codec} 解码失败：${item.name}`);
-          }
-        }).catch(() => {
-          setUserMedia((prev) => prev.map((m) => (m.id === item.id ? { ...m, decoding: false } : m)));
-        });
+      if (item.type === 'video' && item.needsDecode) {
+        // HAP/DXV3 are decoded natively (libmpv) — never transcode on import
+        setUserMedia((prev) => prev.map((m) => (m.id === item.id ? { ...m, needsDecode: false, decoding: false } : m)));
+        probeVideoThumbAndMeta(item.id, item.mediaUrl, item.duration);
       } else if (item.type === 'video') {
         probeVideoThumbAndMeta(item.id, item.mediaUrl, item.duration);
       } else if (item.type === 'audio') {
@@ -1492,6 +1519,9 @@ export const AppConsole: React.FC = () => {
       return;
     }
     if (!clipboardCellRef.current) return;
+    const dstLayer = layers[selectedCell.layerIdx];
+    const clipMedia = findMedia(clipboardCellRef.current.mediaId);
+    if (!isMediaCompatibleWithLayer(dstLayer, clipMedia)) return;
     const k = cellKey(selectedCell.layerIdx, selectedCell.cueIdx);
     if (!k) return;
     setCells((prev) => ({ ...prev, [k]: JSON.parse(JSON.stringify(clipboardCellRef.current)) }));
@@ -1507,9 +1537,15 @@ export const AppConsole: React.FC = () => {
         triggerCue(stateRef.current.activeCueIdx);
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'o') {
+      const isKeyO = e.code === 'KeyO' || e.key.toLowerCase() === 'o';
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && isKeyO) {
         e.preventDefault();
-        handleToggleOutputs(!outputsActive);
+        handleToggleOutputs(true);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && isKeyO) {
+        e.preventDefault();
+        handleToggleOutputs(false);
         return;
       }
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
@@ -1546,9 +1582,6 @@ export const AppConsole: React.FC = () => {
           const sc = screens[0];
           setLayers((prev) => prev.map((it, idx) => idx === selectedLayerIdx ? { ...it, x: sc ? sc.x : 0, y: sc ? sc.y : 0, w: sc ? sc.w : 3840, h: sc ? sc.h : 2160 } : it));
         }
-      } else if (hotkeyArmed && /^[a-zA-Z0-9]$/.test(e.key)) {
-        const idx = cues.findIndex((c) => c.hotkey === e.key.toUpperCase());
-        if (idx !== -1) triggerCue(idx);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -1955,20 +1988,6 @@ export const AppConsole: React.FC = () => {
           const realDb = getRealStereoDb();
           dbL = realDb.dbL; dbR = realDb.dbR; active = realDb.hasSignal;
         }
-        if (!active && st.playState === 'playing' && !st.hold && !st.blackout && st.masterVolume > 0 && activeCue) {
-          const hasTestAudio = st.layers.some((l) => {
-            if (l.muted || l.volume <= 0) return false;
-            const c = st.cells[`${l.id}_${activeCue.id}`];
-            const m = c ? st.allMedia.find((x) => x.id === c.mediaId) : null;
-            return !!(m && m.pattern === 'audio' && c && !c.muted && c.volume > 0);
-          });
-          if (hasTestAudio) {
-            const g = st.masterVolume / 100;
-            dbL = Math.max(-60, 20 * Math.log10(Math.max(0.001, g * (0.28 + Math.random() * 0.4))));
-            dbR = Math.max(-60, 20 * Math.log10(Math.max(0.001, g * (0.26 + Math.random() * 0.4))));
-            active = true;
-          }
-        }
         const rulerDb = [0, -3, -6, -12, -18, -24, -36, -48, -60];
         const dbfsToPct = (db: number) => {
           if (db >= 0) return 100;
@@ -2084,21 +2103,27 @@ export const AppConsole: React.FC = () => {
         }
       }
 
-      // 4) In-place DOM updates every 250ms (ZERO matrix rebuilds = instant 1-click selection!)
+      // 4) In-place DOM updates every 250ms (ZERO unnecessary React state re-renders during multi-layer playback!)
       uiAccum += dt;
       if (uiAccum >= 0.25) {
         uiAccum = 0;
         extSec += 0.25; fCnt = (fCnt + 6) % 25;
-        setExtTc(`${fmtHMS(extSec)}:${String(fCnt).padStart(2, '0')}`);
-        setPvwTimeDisplay(fmtMS(previewElapsedRef.current));
+        if (st.panels.preview && st.preview.mode !== 'idle') {
+          setPvwTimeDisplay(fmtMS(previewElapsedRef.current));
+        }
         if (ltcGenRef.current?.isRunning()) setLtcDisplay(ltcGenRef.current.getTimecodeString());
         if (activeCue) {
           st.layers.forEach((layer, lIdx) => {
             const cell = st.cells[`${layer.id}_${activeCue.id}`];
             if (!cell) return;
-            const isAct = st.playState !== 'stopped';
-            const rem = Math.max(0, activeCue.duration - layer.elapsed);
-            const pct = isAct && activeCue.duration > 0 ? Math.min(100, (layer.elapsed / activeCue.duration) * 100) : 0;
+            const isAct = st.playState !== 'stopped' && (!st.soloLayerId || layer.id === st.soloLayerId);
+            const nInfo = nativePortRef.current > 0 ? nativeTelemetryRef.current.layers[layer.id] : null;
+            const media = st.allMedia.find((m) => m.id === cell.mediaId);
+            const cellDur = (nInfo?.hasMedia && nInfo.d > 0)
+              ? nInfo.d
+              : ((media && media.duration > 0) ? media.duration : Math.max(1, (cell.outPoint - cell.inPoint) || activeCue.duration));
+            const rem = Math.max(0, cellDur - layer.elapsed);
+            const pct = isAct && cellDur > 0 ? Math.min(100, (layer.elapsed / cellDur) * 100) : 0;
             const tEl = document.getElementById(`cell_t_${lIdx}_${st.activeCueIdx}`);
             const bEl = document.getElementById(`cell_b_${lIdx}_${st.activeCueIdx}`);
             if (tEl) tEl.textContent = isAct ? `${fmtMS(layer.elapsed)} / -${fmtMS(rem)}` : fmtMS(cell.outPoint - cell.inPoint);
@@ -2370,12 +2395,12 @@ export const AppConsole: React.FC = () => {
   };
 
   // Menu items (100% real 5-language I18n!)
-  const menus: Array<{ label: string; items: Array<{ text?: string; divider?: boolean; checked?: boolean; fn?: () => void }> }> = [
+  const menus: Array<{ label: string; items: Array<{ text?: string; shortcut?: string; divider?: boolean; checked?: boolean; fn?: () => void }> }> = [
     {
       label: tr(lang, 'menu.file'), items: [
         { text: tr(lang, 'file.new'), fn: () => { if (nativePortRef.current > 0) window.svpApi?.engineCmd?.({ cmd: 'stop' }); else pauseAllMediaPools(true); setPlayState('stopped'); setScreens([]); setLayers(createInitialLayers()); setPages([createInitialPage(1)]); setActivePageIdx(0); setActiveCueIdx(0); setSelectedCueIdx(0); setMediaFolders([]); setUserMedia([]); setProjectPath(null); setProjectName('未命名演出工程'); setPreview({ mode: 'idle', cueIdx: -1, layerIdx: -1, mediaId: '', locked: false, playing: true }); showToastMsg('已新建空白工程'); } },
         { text: tr(lang, 'file.open'), fn: handleOpenProject },
-        { text: tr(lang, 'file.save'), fn: () => handleSaveProject(false) },
+        { text: tr(lang, 'file.save'), shortcut: isMac ? '⌘S' : 'Ctrl+S', fn: () => handleSaveProject(false) },
         { text: tr(lang, 'file.export'), fn: () => handleSaveProject(true) },
         { divider: true },
         { text: tr(lang, 'file.import'), fn: () => handleImportMedia() },
@@ -2386,9 +2411,9 @@ export const AppConsole: React.FC = () => {
     },
     {
       label: tr(lang, 'menu.edit'), items: [
-        { text: `${tr(lang, 'edit.undo')} (${isMac ? '⌘Z' : 'Ctrl+Z'})`, fn: performUndo },
-        { text: tr(lang, 'edit.copy'), fn: copySelection },
-        { text: tr(lang, 'edit.paste'), fn: pasteSelection }
+        { text: tr(lang, 'edit.undo'), shortcut: isMac ? '⌘Z' : 'Ctrl+Z', fn: performUndo },
+        { text: tr(lang, 'edit.copy'), shortcut: isMac ? '⌘C' : 'Ctrl+C', fn: copySelection },
+        { text: tr(lang, 'edit.paste'), shortcut: isMac ? '⌘V' : 'Ctrl+V', fn: pasteSelection }
       ]
     },
     {
@@ -2397,7 +2422,7 @@ export const AppConsole: React.FC = () => {
           const next = !prev;
           if (next) {
             const tw = cdTrackRef.current?.clientWidth || 720;
-            const CD_W = 328, TC_W = 336, GAP = 8;
+            const CD_W = 352, TC_W = 304, GAP = 8;
             let nl = cdLeft;
             if (nl + CD_W + GAP + TC_W > tw) nl = 4;
             setCdLeft(nl);
@@ -2425,7 +2450,7 @@ export const AppConsole: React.FC = () => {
     },
     {
       label: tr(lang, 'menu.play'), items: [
-        { text: '播放 / 暂停 (Space)', fn: () => triggerCue(activeCueIdx) },
+        { text: '播放 / 暂停', shortcut: 'Space', fn: () => triggerCue(activeCueIdx) },
         { text: '触发下一 Cue', fn: () => triggerCue((activeCueIdx + 1) % cues.length) },
         { text: '重置当前 Cue', fn: () => resetCue(activeCueIdx) },
         { text: '全部停止', fn: () => stopCue(activeCueIdx) }
@@ -2440,9 +2465,8 @@ export const AppConsole: React.FC = () => {
     },
     {
       label: tr(lang, 'menu.output'), items: [
-        { text: `启用 / 关闭输出 (${isMac ? '⌘⇧O' : 'Ctrl+Shift+O'})`, fn: () => handleToggleOutputs(!outputsActive) },
-        { text: tr(lang, 'out.enable'), fn: () => handleToggleOutputs(true) },
-        { text: tr(lang, 'out.disable'), fn: () => handleToggleOutputs(false) },
+        { text: tr(lang, 'out.enable'), shortcut: isMac ? '⌘⇧O' : 'Ctrl+Shift+O', fn: () => handleToggleOutputs(true) },
+        { text: tr(lang, 'out.disable'), shortcut: isMac ? '⌘⌥O' : 'Ctrl+Alt+O', fn: () => handleToggleOutputs(false) },
         { divider: true },
         { text: tr(lang, 'out.cap_screen'), fn: handleExportScreenScreenshot },
         { text: tr(lang, 'out.cap_stage'), fn: handleExportStageScreenshot }
@@ -2719,39 +2743,40 @@ export const AppConsole: React.FC = () => {
   return (
     <div className="flex flex-col h-screen w-screen overflow-hidden" onClick={() => { setOpenMenu(null); setCdPopoverOpen(false); setTcPopoverOpen(false); setCtxMenu(null); }}>
 
-      {/* UNIFIED SINGLE FRAMELESS TOP BAR (Windows: 2-row with menu bar; macOS: sleek 1-row since menus live in macOS System Bar!) */}
-      <header
-        onDoubleClick={(e) => {
-          const el = e.target as HTMLElement | null;
-          if (el?.closest('button, input, select, .app-no-drag')) return;
-          window.svpApi?.winMaximize();
-        }}
-        className={`${isMac ? 'h-[54px] pl-20' : 'h-[80px]'} shrink-0 border-b px-4 flex items-center justify-between relative z-30 app-drag`}
-        style={{ background: 'var(--bg-header)', borderColor: 'var(--border-subtle)' }}>
-        <div className={`flex ${isMac ? 'items-center' : 'flex-col justify-between h-full py-2'} shrink-0 z-10`}>
-          <div className="flex items-center gap-2.5">
-            <img src={logoImg} alt="SVP" className="w-7 h-7 rounded object-contain pointer-events-none" />
-            <span className="text-[15px] font-bold tracking-wide" style={{ color: 'var(--text-primary)' }}>Stage Visual Player</span>
-          </div>
-          {!isMac && (
-            <nav className="flex items-center gap-1.5 relative app-no-drag">
+      {/* ================= WINDOWS TOP 28PX MENU & WINDOW STRIP (Windows only; macOS uses system menu bar) ================= */}
+      {!isMac && (
+        <div
+          onDoubleClick={(e) => {
+            const el = e.target as HTMLElement | null;
+            if (el?.closest('button, input, select, .app-no-drag')) return;
+            window.svpApi?.winMaximize();
+          }}
+          className="h-[28px] shrink-0 border-b px-2.5 flex items-center justify-between relative z-40 app-drag"
+          style={{ background: '#0a0c10', borderColor: '#20242e' }}>
+          <div className="flex items-center gap-2 min-w-0">
+            <img src={logoImg} alt="SVP" className="w-[18px] h-[18px] rounded object-contain pointer-events-none shrink-0" />
+            <span className="text-[12px] font-bold tracking-wide shrink-0 mr-1" style={{ color: '#e2e8f0' }}>Stage Visual Player</span>
+            <nav className="flex items-center gap-0.5 pl-2 border-l relative app-no-drag" style={{ borderColor: '#222632' }}>
               {menus.map((m) => (
                 <div key={m.label} className="relative">
                   <button
                     onClick={(e) => { e.stopPropagation(); setOpenMenu(openMenu === m.label ? null : m.label); }}
                     onMouseEnter={() => { if (openMenu && openMenu !== m.label) setOpenMenu(m.label); }}
-                    className="px-3.5 py-1.5 rounded text-[14px] font-medium transition-colors"
-                    style={openMenu === m.label ? { background: 'var(--bg-surface-hover)', color: '#fff' } : { color: 'var(--text-secondary)' }}>
+                    className="px-2.5 py-0.5 rounded text-[12px] font-medium transition-colors"
+                    style={openMenu === m.label ? { background: '#1e232e', color: '#fff' } : { color: '#cbd5e1' }}>
                     {m.label}
                   </button>
                   {openMenu === m.label && (
-                    <div className="absolute left-0 top-9 w-60 border rounded shadow-2xl py-1.5 z-50" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }}>
+                    <div className="absolute left-0 top-[25px] w-64 border rounded shadow-2xl py-1.5 z-50" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }}>
                       {m.items.map((it, idx) => it.divider ? (
                         <div key={idx} className="my-1 border-t" style={{ borderColor: 'var(--border-subtle)' }} />
                       ) : (
-                        <button key={idx} onClick={() => { setOpenMenu(null); it.fn?.(); }} className="w-full px-3.5 py-2 text-left flex items-center gap-2 text-[14px] hover:bg-sky-500/20">
-                          <span className="w-3.5 text-center" style={{ color: 'var(--accent)' }}>{it.checked ? '✓' : ''}</span>
-                          <span>{it.text}</span>
+                        <button key={idx} onClick={() => { setOpenMenu(null); it.fn?.(); }} className="w-full px-3 py-1.5 text-left flex items-center justify-between gap-3 text-[12.5px] hover:bg-sky-500/20">
+                          <span className="flex items-center gap-2 min-w-0">
+                            <span className="w-3.5 text-center shrink-0" style={{ color: 'var(--accent)' }}>{it.checked ? '✓' : ''}</span>
+                            <span className="truncate">{it.text}</span>
+                          </span>
+                          {it.shortcut && <span className="mono text-[10.5px] shrink-0" style={{ color: 'var(--text-muted)' }}>{it.shortcut}</span>}
                         </button>
                       ))}
                     </div>
@@ -2759,19 +2784,76 @@ export const AppConsole: React.FC = () => {
                 </div>
               ))}
             </nav>
-          )}
-        </div>
+          </div>
 
-        {/* Movable Countdown Card + Optional Inline Timecode Strip (strictly inside topbar top/bottom bounds) */}
-        <div ref={cdTrackRef} className="flex-1 h-full relative mx-3 overflow-visible min-w-[332px]">
+          <div className="flex items-center gap-2 shrink-0 app-no-drag">
+            <button
+              onClick={() => setModal('backup')}
+              className="h-[20px] px-2 rounded border text-[10.5px] font-semibold flex items-center gap-1.5 transition-colors hover:text-white"
+              style={{ background: '#151922', borderColor: '#2f3646', color: '#cbd5e1' }}>
+              <span className="w-1.5 h-1.5 rounded-full" style={{ background: backupRole === 'off' ? 'var(--text-muted)' : 'var(--ok)' }} />
+              <span>主备联机</span>
+            </button>
+            <div className="flex items-center gap-0.5 pl-1.5 border-l" style={{ borderColor: '#222632', color: '#94a3b8' }}>
+              <button onClick={() => window.svpApi?.winMinimize()} className="w-7 h-[22px] flex items-center justify-center rounded hover:bg-white/10 hover:text-white text-[11px]">—</button>
+              <button onClick={() => window.svpApi?.winMaximize()} className="w-7 h-[22px] flex items-center justify-center rounded hover:bg-white/10 hover:text-white text-[11px]">□</button>
+              <button onClick={() => setQuitModalOpen(true)} className="w-7 h-[22px] flex items-center justify-center rounded hover:bg-red-600 hover:text-white text-[11px]">✕</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= MAIN 64PX LIVE CONSOLE BAR (Anti-Overlap Center Track + Labeled Master Console) ================= */}
+      <header
+        onDoubleClick={(e) => {
+          const el = e.target as HTMLElement | null;
+          if (el?.closest('button, input, select, .app-no-drag')) return;
+          window.svpApi?.winMaximize();
+        }}
+        className={`h-[64px] ${isMac ? 'pl-20 pr-3' : 'px-3'} shrink-0 border-b flex items-center gap-2.5 relative z-30 app-drag`}
+        style={{ background: 'linear-gradient(180deg, #13161b 0%, #0c0e12 100%)', borderColor: '#2a2e39' }}>
+
+        {/* macOS Single-Row Brand Zone (Windows has brand in top 28px strip) */}
+        {isMac && (
+          <div className="flex items-center gap-2 shrink-0 z-10">
+            <img src={logoImg} alt="SVP" className="w-[26px] h-[26px] rounded-md object-contain pointer-events-none shrink-0" />
+            <span className="text-[13px] font-bold tracking-wide whitespace-nowrap" style={{ color: '#f1f5f9' }}>Stage Visual Player</span>
+          </div>
+        )}
+
+        {/* Center Track: STRICTLY bounded & auto-compact so Countdown + Timecode NEVER overlap Master */}
+        <div ref={cdTrackRef} className="flex-1 h-full relative min-w-0">
           {(() => {
-            const CD_W = 328;
-            const TC_W = 336;
             const GAP = 8;
+            const tw = Math.max(220, cdTrackW || cdTrackRef.current?.clientWidth || 720);
+            let cdW = 352;
+            let tcW = 304;
+            let compact = false;
+
+            if (showTimecodeBar) {
+              if (tw < cdW + tcW + GAP) {
+                compact = true;
+                const avail = Math.max(260, tw - GAP);
+                cdW = Math.min(340, Math.floor(avail * 0.54));
+                tcW = Math.min(296, avail - cdW);
+              }
+            } else if (tw < cdW) {
+              compact = true;
+              cdW = Math.max(210, tw);
+            }
+
             let focusLayer: LayerConfig | null = null;
             let focusMedia: MediaItem | null = null;
             if (activeCue) {
-              if (inspectorTarget === 'cell' && selectedCell.cueIdx === activeCueIdx) {
+              if (soloLayerId) {
+                const sIdx = layers.findIndex((x) => x.id === soloLayerId);
+                if (sIdx >= 0) {
+                  const sc = getCell(sIdx, activeCueIdx);
+                  const sm = sc ? findMedia(sc.mediaId) : null;
+                  if (sm) { focusLayer = layers[sIdx]; focusMedia = sm; }
+                }
+              }
+              if (!focusMedia && inspectorTarget === 'cell' && selectedCell.cueIdx === activeCueIdx) {
                 const scell = getCell(selectedCell.layerIdx, activeCueIdx);
                 const sm = scell ? findMedia(scell.mediaId) : null;
                 if (sm && layers[selectedCell.layerIdx]) {
@@ -2788,197 +2870,296 @@ export const AppConsole: React.FC = () => {
                   if (m) { focusLayer = l; focusMedia = m; break; }
                 }
               }
+              if (!focusMedia) {
+                for (let i = 0; i < layers.length; i++) {
+                  const l = layers[i];
+                  if (l.kind !== 'audio') continue;
+                  const c = getCell(i, activeCueIdx);
+                  const m = c ? findMedia(c.mediaId) : null;
+                  if (m) { focusLayer = l; focusMedia = m; break; }
+                }
+              }
             }
             const nInfo = focusLayer && nativePort > 0 ? nativeTelemetryRef.current.layers[focusLayer.id] : null;
             const focusElapsed = playState === 'stopped' ? 0 : (nInfo?.hasMedia ? nInfo.t : (focusLayer?.elapsed ?? activeCue?.elapsed ?? 0));
             const focusDur = (nInfo?.hasMedia && nInfo.d > 0) ? nInfo.d : (focusMedia?.duration || activeCue?.duration || 0);
             const focusRem = Math.max(0, focusDur - focusElapsed);
+            const focusPct = playState === 'stopped' || focusDur <= 0 ? 0 : Math.min(100, Math.max(0, (focusElapsed / focusDur) * 100));
+            const fmtClock = (sec: number) => (sec >= 3600 ? fmtHMS(sec) : fmtMS(sec));
 
-            const trackW = cdTrackRef.current?.clientWidth || 720;
-            const effTcLeft = Math.max(cdLeft + CD_W + GAP, Math.min(Math.max(cdLeft + CD_W + GAP, trackW - TC_W), tcLeft));
-            const effCdMax = showTimecodeBar ? Math.max(0, effTcLeft - CD_W - GAP) : Math.max(0, trackW - CD_W);
-            const effCdLeft = Math.max(0, Math.min(effCdMax, cdLeft));
+            const maxCd = showTimecodeBar ? Math.max(0, tw - cdW - tcW - GAP) : Math.max(0, tw - cdW);
+            const effCdLeft = Math.max(0, Math.min(maxCd, cdLeft));
+            const minTc = effCdLeft + cdW + GAP;
+            const maxTc = Math.max(minTc, tw - tcW);
+            const effTcLeft = Math.max(minTc, Math.min(maxTc, tcLeft));
 
             return (
               <>
-                {/* 1. Independent Countdown Bar (40px tall, vertically centered inside topbar) */}
-                <div
-                  onMouseDown={(e) => {
-                    e.stopPropagation();
-                    const sx = e.clientX, ol = effCdLeft;
-                    const onM = (ev: MouseEvent) => {
-                      const tw = cdTrackRef.current?.clientWidth || 720;
-                      const maxL = showTimecodeBar ? Math.max(0, effTcLeft - CD_W - GAP) : Math.max(0, tw - CD_W);
-                      setCdLeft(Math.max(0, Math.min(maxL, ol + (ev.clientX - sx))));
-                    };
-                    const onU = () => { window.removeEventListener('mousemove', onM); window.removeEventListener('mouseup', onU); };
-                    window.addEventListener('mousemove', onM); window.addEventListener('mouseup', onU);
-                  }}
-                  className="app-no-drag absolute top-1/2 -translate-y-1/2 h-[40px] px-2.5 rounded border flex items-center gap-2.5 cursor-grab active:cursor-grabbing"
-                  style={{ left: effCdLeft, width: CD_W, background: 'var(--bg-input)', borderColor: cdColors.border }}>
-                  <div className="w-10 h-6 rounded-sm bg-black border overflow-hidden shrink-0 relative" style={{ borderColor: 'var(--border-strong)' }}>
-                    {focusMedia?.thumbUrl && playState === 'stopped' ? (
-                      <img src={focusMedia.thumbUrl} alt="" className="w-full h-full object-cover" />
-                    ) : (
-                      <canvas ref={miniThumbRef} width={44} height={28} className="w-full h-full" />
-                    )}
-                  </div>
-                  <div className="w-[96px] min-w-0">
-                    <div className="text-[11px] font-semibold leading-tight truncate">{focusMedia ? focusMedia.name : (playState === 'stopped' ? '未播放' : (activeCue?.name || activeCue?.title || '未播放'))}</div>
-                    <div className="text-[10px] mono leading-tight truncate" style={{ color: 'var(--text-muted)' }}>{focusLayer ? `${activeCue?.title || ''} · ${focusLayer.name}` : (activeCue?.title || 'Cue 01')}</div>
-                  </div>
-                  <div className="h-6 w-px" style={{ background: 'var(--border-subtle)' }} />
-                  <div>
-                    <div className="mono text-[15px] font-bold leading-none" style={{ color: playState === 'stopped' ? 'var(--text-muted)' : focusRem <= 5 ? cdColors.urgent : focusRem <= 10 ? cdColors.warn : cdColors.normal }}>{fmtHMS(focusRem)}</div>
-                    <div className="mono text-[10px] leading-none mt-0.5" style={{ color: 'var(--text-secondary)' }}>{fmtHMS(focusElapsed)}</div>
-                  </div>
-                  <div className="flex items-end gap-0.5 h-6 ml-auto">
-                    <div className="w-1 h-full rounded-sm overflow-hidden flex flex-col justify-end" style={{ background: '#1c1e24' }}><div ref={cdMeterLRef} className="w-full" style={{ height: '0%', background: '#22c55e' }} /></div>
-                    <div className="w-1 h-full rounded-sm overflow-hidden flex flex-col justify-end" style={{ background: '#1c1e24' }}><div ref={cdMeterRRef} className="w-full" style={{ height: '0%', background: '#22c55e' }} /></div>
-                  </div>
-                  <button onMouseDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); setCdPopoverOpen((o) => !o); setTcPopoverOpen(false); }} className="w-5 h-5 rounded pro-btn flex items-center justify-center text-[10px] shrink-0">⚙</button>
-
-                  {cdPopoverOpen && (
-                    <div onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()} className="absolute right-0 top-[44px] w-64 border rounded shadow-2xl p-3 z-50 space-y-2 text-xs" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }}>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        <label className="flex items-center justify-between px-2 py-1 border rounded" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span>正常</span><input type="color" value={cdColors.normal} onChange={(e) => setCdColors((p) => ({ ...p, normal: e.target.value }))} className="w-5 h-4 bg-transparent border-0" /></label>
-                        <label className="flex items-center justify-between px-2 py-1 border rounded" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span>提醒</span><input type="color" value={cdColors.warn} onChange={(e) => setCdColors((p) => ({ ...p, warn: e.target.value }))} className="w-5 h-4 bg-transparent border-0" /></label>
-                        <label className="flex items-center justify-between px-2 py-1 border rounded" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span>紧急</span><input type="color" value={cdColors.urgent} onChange={(e) => setCdColors((p) => ({ ...p, urgent: e.target.value }))} className="w-5 h-4 bg-transparent border-0" /></label>
-                        <label className="flex items-center justify-between px-2 py-1 border rounded" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span>描边</span><input type="color" value={cdColors.border} onChange={(e) => setCdColors((p) => ({ ...p, border: e.target.value }))} className="w-5 h-4 bg-transparent border-0" /></label>
-                      </div>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        <button onClick={() => setCdColors({ normal: '#eceef2', warn: '#fbbf24', urgent: '#ef4444', border: '#d93870' })} className="py-1 pro-btn text-[11px]">恢复配色</button>
-                        <button onClick={() => setCdLeft(6)} className="py-1 pro-btn text-[11px]">复位位置</button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* 2. Real Inline Topbar Timecode Module (Hidden by default; toggled via View -> 时间码) */}
-                {showTimecodeBar && (
+                {/* Overflow-clipped inner rail guarantees 0px bleed onto Master */}
+                <div className="w-full h-full relative overflow-hidden">
+                  {/* 1. Tall 52px Countdown Module */}
                   <div
                     onMouseDown={(e) => {
                       e.stopPropagation();
-                      const sx = e.clientX, ol = effTcLeft;
+                      const sx = e.clientX, ol = effCdLeft;
                       const onM = (ev: MouseEvent) => {
-                        const tw = cdTrackRef.current?.clientWidth || 720;
-                        const minL = effCdLeft + CD_W + GAP;
-                        const maxL = Math.max(minL, tw - TC_W);
-                        setTcLeft(Math.max(minL, Math.min(maxL, ol + (ev.clientX - sx))));
+                        const curTw = Math.max(220, cdTrackRef.current?.clientWidth || tw);
+                        const boundMax = showTimecodeBar ? Math.max(0, effTcLeft - cdW - GAP) : Math.max(0, curTw - cdW);
+                        setCdLeft(Math.max(0, Math.min(boundMax, ol + (ev.clientX - sx))));
                       };
                       const onU = () => { window.removeEventListener('mousemove', onM); window.removeEventListener('mouseup', onU); };
                       window.addEventListener('mousemove', onM); window.addEventListener('mouseup', onU);
                     }}
-                    className="app-no-drag absolute top-1/2 -translate-y-1/2 h-[40px] px-2 rounded border flex items-center gap-1.5 cursor-grab active:cursor-grabbing"
-                    style={{ left: effTcLeft, width: TC_W, background: 'var(--bg-input)', borderColor: tcMode === 'rx' ? (tcRxLocked ? '#10b981' : 'var(--border-strong)') : (ltcRunning ? '#f59e0b' : 'var(--border-strong)') }}>
-                    <button
-                      onMouseDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        const order: TimecodeWorkMode[] = ['cue_tx', 'gen_tx', 'rx'];
-                        setTcMode(order[(order.indexOf(tcMode) + 1) % order.length]);
-                      }}
-                      className="px-1.5 py-1 rounded text-[10px] font-bold shrink-0 border"
-                      style={tcMode === 'rx'
-                        ? { background: 'rgba(16,185,129,0.16)', borderColor: 'rgba(16,185,129,0.45)', color: '#34d399' }
-                        : { background: 'rgba(245,158,11,0.16)', borderColor: 'rgba(245,158,11,0.45)', color: '#fbbf24' }}>
-                      {tcMode === 'cue_tx' ? 'CUE发码' : tcMode === 'gen_tx' ? '手动发码' : '外部接收'}
-                    </button>
-
-                    <div className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-black/70 border shrink-0" style={{ borderColor: 'var(--border-subtle)' }}>
-                      <span ref={tcPulseRef} className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: '#475569' }} />
-                      <span ref={tcReadoutRef} className="mono text-[13px] font-bold tracking-wider" style={{ color: tcMode === 'rx' ? '#34d399' : '#fbbf24' }}>01:00:00:00</span>
+                    className="app-no-drag absolute top-1/2 -translate-y-1/2 h-[52px] px-2.5 rounded-[7px] flex items-center gap-2 cursor-grab active:cursor-grabbing overflow-hidden"
+                    style={{
+                      left: effCdLeft,
+                      width: cdW,
+                      background: 'linear-gradient(180deg, #0d1016 0%, #07090d 100%)',
+                      border: `1.5px solid ${cdColors.border}`,
+                      boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.06), 0 3px 10px rgba(0,0,0,0.6)'
+                    }}>
+                    <div
+                      className={`${compact ? 'w-[44px] h-[30px]' : 'w-[58px] h-[36px]'} rounded bg-black border overflow-hidden shrink-0 relative flex items-center justify-center`}
+                      style={{ borderColor: '#3c4252' }}>
+                      {focusMedia?.type === 'audio' ? (
+                        <span className="mono text-[10px] font-bold text-amber-300">{focusMedia.id === 'ta1' ? 'L / R' : '♪ AUDIO'}</span>
+                      ) : focusMedia?.thumbUrl && playState === 'stopped' ? (
+                        <img src={focusMedia.thumbUrl} alt="" className="w-full h-full object-cover" />
+                      ) : (
+                        <canvas ref={miniThumbRef} width={58} height={36} className="w-full h-full block" />
+                      )}
                     </div>
 
-                    <select
-                      onMouseDown={(e) => e.stopPropagation()}
-                      onClick={(e) => e.stopPropagation()}
-                      value={tcFps}
-                      onChange={(e) => setTcFps(e.target.value as TimecodeFpsMode)}
-                      className="mono text-[10px] h-[24px] px-1 rounded border bg-black/50 shrink-0"
-                      style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}>
-                      <option value="23.976">23.976</option>
-                      <option value="24">24</option>
-                      <option value="25">25</option>
-                      <option value="29.97df">29.97DF</option>
-                      <option value="29.97ndf">29.97</option>
-                      <option value="30">30</option>
-                    </select>
+                    <div className="flex-1 min-w-[56px] overflow-hidden">
+                      <div className="text-[12px] font-bold leading-tight truncate" style={{ color: '#f8fafc' }}>
+                        {focusMedia ? focusMedia.name : (playState === 'stopped' ? '未播放' : (activeCue?.name || activeCue?.title || '未播放'))}
+                      </div>
+                      <div className="text-[10px] mono leading-tight truncate mt-0.5" style={{ color: '#94a3b8' }}>
+                        {focusLayer ? `${activeCue?.title || ''} · ${focusLayer.name}` : (activeCue?.title || 'Cue 01')}
+                      </div>
+                    </div>
 
-                    {tcMode !== 'rx' ? (
-                      <button
-                        onMouseDown={(e) => e.stopPropagation()}
-                        onClick={(e) => { e.stopPropagation(); setTcTxPower((p) => !p); }}
-                        className="px-1.5 py-1 rounded text-[10px] font-semibold shrink-0"
-                        style={tcTxPower ? { background: '#d97706', color: '#fff' } : { background: '#262a34', color: '#9ca3af' }}>
-                        {tcTxPower ? '发码开' : '发码关'}
-                      </button>
-                    ) : (
-                      <span className="px-1.5 py-1 rounded text-[10px] font-semibold shrink-0" style={tcRxLocked ? { background: 'rgba(16,185,129,0.2)', color: '#34d399' } : { background: '#262a34', color: '#9ca3af' }}>
-                        {tcRxLocked ? '已锁定' : '未锁定'}
-                      </span>
-                    )}
+                    <div className="h-[30px] w-px shrink-0" style={{ background: '#2a2f3d' }} />
+
+                    <div className="flex flex-col justify-center shrink-0">
+                      <div
+                        className={`mono ${compact ? 'text-[18px]' : 'text-[22px]'} font-extrabold leading-none tracking-tight`}
+                        style={{ color: playState === 'stopped' ? '#6e7482' : focusRem <= 5 ? cdColors.urgent : focusRem <= 10 ? cdColors.warn : cdColors.normal }}>
+                        {playState === 'stopped' ? fmtClock(focusRem) : `-${fmtClock(focusRem)}`}
+                      </div>
+                      <div className="mono text-[10px] leading-none mt-1" style={{ color: '#94a3b8' }}>
+                        {fmtClock(focusElapsed)} / {fmtClock(focusDur)}
+                      </div>
+                    </div>
+
+                    <div className={`${compact ? 'hidden' : 'flex'} items-end gap-[2px] h-[32px] shrink-0`}>
+                      <div className="w-[3.5px] h-full rounded-sm overflow-hidden flex flex-col justify-end" style={{ background: '#1b1f29' }}>
+                        <div ref={cdMeterLRef} className="w-full" style={{ height: '0%', background: 'linear-gradient(0deg, #10b981 0%, #22c55e 65%, #facc15 88%, #ef4444 100%)' }} />
+                      </div>
+                      <div className="w-[3.5px] h-full rounded-sm overflow-hidden flex flex-col justify-end" style={{ background: '#1b1f29' }}>
+                        <div ref={cdMeterRRef} className="w-full" style={{ height: '0%', background: 'linear-gradient(0deg, #10b981 0%, #22c55e 65%, #facc15 88%, #ef4444 100%)' }} />
+                      </div>
+                    </div>
 
                     <button
                       onMouseDown={(e) => e.stopPropagation()}
-                      onClick={(e) => { e.stopPropagation(); setTcPopoverOpen((o) => !o); setCdPopoverOpen(false); }}
-                      className="w-5 h-5 rounded pro-btn flex items-center justify-center text-[10px] shrink-0 ml-auto">
+                      onClick={(e) => { e.stopPropagation(); setCdPopoverOpen((o) => !o); setTcPopoverOpen(false); }}
+                      className="w-[22px] h-[22px] rounded border flex items-center justify-center text-[11px] shrink-0 hover:text-white"
+                      style={{ background: '#181c24', borderColor: '#2e3442', color: '#cbd5e1' }}>
                       ⚙
                     </button>
 
-                    {tcPopoverOpen && (
-                      <div onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()} className="absolute right-0 top-[44px] w-[280px] border rounded shadow-2xl p-3 z-50 space-y-2.5 text-xs" style={{ background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }}>
-                        <div className="grid grid-cols-3 gap-1">
-                          {([['cue_tx', 'CUE发码'], ['gen_tx', '手动发码'], ['rx', '外部接收']] as const).map(([m, lbl]) => (
-                            <button key={m} onClick={() => setTcMode(m)} className="py-1 rounded border text-[11px] font-semibold"
-                              style={tcMode === m ? { background: m === 'rx' ? '#059669' : '#d97706', borderColor: 'transparent', color: '#fff' } : { borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
-                              {lbl}
-                            </button>
-                          ))}
-                        </div>
+                    {/* Bottom 3px Live Progress Strip */}
+                    <div className="absolute left-0 right-0 bottom-0 h-[3px]" style={{ background: 'rgba(255,255,255,0.06)' }}>
+                      <div
+                        className="h-full transition-[width] duration-150"
+                        style={{
+                          width: `${focusPct}%`,
+                          background: focusRem <= 5 && playState !== 'stopped'
+                            ? '#ef4444'
+                            : focusRem <= 10 && playState !== 'stopped'
+                              ? '#f59e0b'
+                              : 'linear-gradient(90deg, #3898ec 0%, #22c55e 100%)'
+                        }}
+                      />
+                    </div>
+                  </div>
 
-                        {tcMode === 'gen_tx' && (
-                          <div className="space-y-1.5 p-2 rounded border" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>起始时码</span>
-                              <input value={tcGenStart} onChange={(e) => setTcGenStart(e.target.value)} className="pro-input mono w-28 text-center" />
-                            </div>
-                            <div className="grid grid-cols-3 gap-1">
-                              <button onClick={() => setTcGenRunning(true)} className="py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white">▶ 发码</button>
-                              <button onClick={() => setTcGenRunning(false)} className="py-1 rounded text-[11px] pro-btn">⏸ 暂停</button>
-                              <button onClick={() => { ltcGenRef.current?.setTimecodeSeconds(parseTimecodeToSeconds(tcGenStart, tcFps)); }} className="py-1 rounded text-[11px] pro-btn">↺ 复位</button>
-                            </div>
-                          </div>
-                        )}
+                  {/* 2. Tall 52px Inline Timecode Module (Strictly anti-overlapping) */}
+                  {showTimecodeBar && (
+                    <div
+                      onMouseDown={(e) => {
+                        e.stopPropagation();
+                        const sx = e.clientX, ol = effTcLeft;
+                        const onM = (ev: MouseEvent) => {
+                          const curTw = Math.max(220, cdTrackRef.current?.clientWidth || tw);
+                          const boundMin = effCdLeft + cdW + GAP;
+                          const boundMax = Math.max(boundMin, curTw - tcW);
+                          setTcLeft(Math.max(boundMin, Math.min(boundMax, ol + (ev.clientX - sx))));
+                        };
+                        const onU = () => { window.removeEventListener('mousemove', onM); window.removeEventListener('mouseup', onU); };
+                        window.addEventListener('mousemove', onM); window.addEventListener('mouseup', onU);
+                      }}
+                      className="app-no-drag absolute top-1/2 -translate-y-1/2 h-[52px] px-2 rounded-[7px] flex items-center gap-1.5 cursor-grab active:cursor-grabbing overflow-hidden"
+                      style={{
+                        left: effTcLeft,
+                        width: tcW,
+                        background: 'linear-gradient(180deg, #0d1016 0%, #07090d 100%)',
+                        border: `1.5px solid ${tcMode === 'rx' ? (tcRxLocked ? '#10b981' : '#374151') : '#d97706'}`,
+                        boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.05), 0 3px 10px rgba(0,0,0,0.55)'
+                      }}>
+                      <button
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const order: TimecodeWorkMode[] = ['cue_tx', 'gen_tx', 'rx'];
+                          setTcMode(order[(order.indexOf(tcMode) + 1) % order.length]);
+                        }}
+                        className="px-1.5 py-1 rounded text-[10px] font-bold shrink-0 border whitespace-nowrap"
+                        style={tcMode === 'rx'
+                          ? { background: 'rgba(16,185,129,0.16)', borderColor: 'rgba(16,185,129,0.45)', color: '#34d399' }
+                          : { background: 'rgba(245,158,11,0.16)', borderColor: 'rgba(245,158,11,0.45)', color: '#fbbf24' }}>
+                        {tcMode === 'cue_tx' ? 'CUE发码' : tcMode === 'gen_tx' ? '手动发码' : '外部接收'}
+                      </button>
 
-                        {tcMode !== 'rx' ? (
-                          <div className="space-y-2">
-                            <label className="block space-y-1">
-                              <span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>LTC 输出通道</span>
-                              <select value={tcOutDeviceId} onChange={(e) => setTcOutDeviceId(e.target.value)} className="w-full pro-select">
-                                <option value="">系统默认输出</option>
-                                {webAudioOuts.map((d) => <option key={d.deviceId} value={d.deviceId}>{d.label}</option>)}
-                              </select>
-                            </label>
-                            <label className="block space-y-1">
-                              <span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>输出电平</span>
-                              <select value={tcGainDb} onChange={(e) => setTcGainDb(Number(e.target.value))} className="w-full pro-select">
-                                <option value={-6}>-6 dBFS</option>
-                                <option value={-12}>-12 dBFS</option>
-                                <option value={-18}>-18 dBFS</option>
-                              </select>
-                            </label>
-                          </div>
-                        ) : (
-                          <label className="block space-y-1">
-                            <span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>LTC 输入声卡</span>
-                            <select value={tcInDeviceId} onChange={(e) => setTcInDeviceId(e.target.value)} className="w-full pro-select">
-                              <option value="">系统默认输入</option>
-                              {webAudioIns.map((d) => <option key={d.deviceId} value={d.deviceId}>{d.label}</option>)}
-                            </select>
-                          </label>
-                        )}
+                      <div className={`flex items-center gap-1.5 ${compact ? 'px-1.5 py-1' : 'px-2 py-1'} rounded border shrink-0`} style={{ background: '#040507', borderColor: '#262a34' }}>
+                        <span ref={tcPulseRef} className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: '#475569' }} />
+                        <span ref={tcReadoutRef} className={`mono ${compact ? 'text-[13px]' : 'text-[15px]'} font-extrabold tracking-wider`} style={{ color: tcMode === 'rx' ? '#34d399' : '#fbbf24' }}>01:00:00:00</span>
                       </div>
+
+                      {!compact && (
+                        <select
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={(e) => e.stopPropagation()}
+                          value={tcFps}
+                          onChange={(e) => setTcFps(e.target.value as TimecodeFpsMode)}
+                          className="mono text-[10px] h-[24px] px-1 rounded border shrink-0"
+                          style={{ background: '#141821', borderColor: '#2b3140', color: '#cbd5e1' }}>
+                          <option value="23.976">23.976</option>
+                          <option value="24">24</option>
+                          <option value="25">25fps</option>
+                          <option value="29.97df">29.97DF</option>
+                          <option value="29.97ndf">29.97</option>
+                          <option value="30">30fps</option>
+                        </select>
+                      )}
+
+                      {tcMode !== 'rx' ? (
+                        <button
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={(e) => { e.stopPropagation(); setTcTxPower((p) => !p); }}
+                          className="px-1.5 py-1 rounded text-[10px] font-bold shrink-0 whitespace-nowrap"
+                          style={tcTxPower ? { background: '#d97706', color: '#fff' } : { background: '#262a34', color: '#9ca3af' }}>
+                          {tcTxPower ? '发码开' : '发码关'}
+                        </button>
+                      ) : (
+                        <span className="px-1.5 py-1 rounded text-[10px] font-bold shrink-0 whitespace-nowrap" style={tcRxLocked ? { background: 'rgba(16,185,129,0.2)', color: '#34d399' } : { background: '#262a34', color: '#9ca3af' }}>
+                          {tcRxLocked ? '已锁定' : '未锁定'}
+                        </span>
+                      )}
+
+                      <button
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onClick={(e) => { e.stopPropagation(); setTcPopoverOpen((o) => !o); setCdPopoverOpen(false); }}
+                        className="w-[22px] h-[22px] rounded border flex items-center justify-center text-[11px] shrink-0 ml-auto hover:text-white"
+                        style={{ background: '#181c24', borderColor: '#2e3442', color: '#cbd5e1' }}>
+                        ⚙
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Unclipped Floating Popovers anchored below Countdown / Timecode */}
+                {cdPopoverOpen && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    className="app-no-drag absolute top-[60px] w-64 border rounded shadow-2xl p-3 z-50 space-y-2 text-xs"
+                    style={{ left: Math.max(0, Math.min(tw - 256, effCdLeft + cdW - 256)), background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }}>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <label className="flex items-center justify-between px-2 py-1 border rounded" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span>正常</span><input type="color" value={cdColors.normal} onChange={(e) => setCdColors((p) => ({ ...p, normal: e.target.value }))} className="w-5 h-4 bg-transparent border-0" /></label>
+                      <label className="flex items-center justify-between px-2 py-1 border rounded" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span>提醒</span><input type="color" value={cdColors.warn} onChange={(e) => setCdColors((p) => ({ ...p, warn: e.target.value }))} className="w-5 h-4 bg-transparent border-0" /></label>
+                      <label className="flex items-center justify-between px-2 py-1 border rounded" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span>紧急</span><input type="color" value={cdColors.urgent} onChange={(e) => setCdColors((p) => ({ ...p, urgent: e.target.value }))} className="w-5 h-4 bg-transparent border-0" /></label>
+                      <label className="flex items-center justify-between px-2 py-1 border rounded" style={{ background: 'var(--bg-input)', borderColor: 'var(--border-subtle)' }}><span>描边</span><input type="color" value={cdColors.border} onChange={(e) => setCdColors((p) => ({ ...p, border: e.target.value }))} className="w-5 h-4 bg-transparent border-0" /></label>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button onClick={() => setCdColors({ normal: '#eceef2', warn: '#fbbf24', urgent: '#ef4444', border: '#d93870' })} className="py-1 pro-btn text-[11px]">恢复配色</button>
+                      <button onClick={() => setCdLeft(4)} className="py-1 pro-btn text-[11px]">复位位置</button>
+                    </div>
+                  </div>
+                )}
+
+                {showTimecodeBar && tcPopoverOpen && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    className="app-no-drag absolute top-[60px] w-[280px] border rounded shadow-2xl p-3 z-50 space-y-2.5 text-xs"
+                    style={{ left: Math.max(0, Math.min(tw - 280, effTcLeft + tcW - 280)), background: 'var(--bg-panel)', borderColor: 'var(--border-strong)' }}>
+                    <div className="flex items-center justify-between pb-1 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
+                      <span className="font-bold text-[11px]">时间码设置</span>
+                      <button onClick={() => { setTcPopoverOpen(false); setShowTimecodeBar(false); }} className="text-[11px] px-1.5 py-0.5 rounded pro-btn">隐藏时间码栏</button>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {([['cue_tx', 'CUE发码'], ['gen_tx', '手动发码'], ['rx', '外部接收']] as const).map(([m, lbl]) => (
+                        <button key={m} onClick={() => setTcMode(m)} className="py-1 rounded border text-[11px] font-semibold"
+                          style={tcMode === m ? { background: m === 'rx' ? '#059669' : '#d97706', borderColor: 'transparent', color: '#fff' } : { borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>帧率格式</span>
+                      <select value={tcFps} onChange={(e) => setTcFps(e.target.value as TimecodeFpsMode)} className="pro-select mono w-32">
+                        <option value="23.976">23.976 fps</option>
+                        <option value="24">24 fps</option>
+                        <option value="25">25 fps</option>
+                        <option value="29.97df">29.97 DF</option>
+                        <option value="29.97ndf">29.97 NDF</option>
+                        <option value="30">30 fps</option>
+                      </select>
+                    </div>
+
+                    {tcMode === 'gen_tx' && (
+                      <div className="space-y-1.5 p-2 rounded border" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>起始时码</span>
+                          <input value={tcGenStart} onChange={(e) => setTcGenStart(e.target.value)} className="pro-input mono w-28 text-center" />
+                        </div>
+                        <div className="grid grid-cols-3 gap-1">
+                          <button onClick={() => setTcGenRunning(true)} className="py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white">▶ 发码</button>
+                          <button onClick={() => setTcGenRunning(false)} className="py-1 rounded text-[11px] pro-btn">⏸ 暂停</button>
+                          <button onClick={() => { ltcGenRef.current?.setTimecodeSeconds(parseTimecodeToSeconds(tcGenStart, tcFps)); }} className="py-1 rounded text-[11px] pro-btn">↺ 复位</button>
+                        </div>
+                      </div>
+                    )}
+
+                    {tcMode !== 'rx' ? (
+                      <div className="space-y-2">
+                        <label className="block space-y-1">
+                          <span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>LTC 输出通道</span>
+                          <select value={tcOutDeviceId} onChange={(e) => setTcOutDeviceId(e.target.value)} className="w-full pro-select">
+                            <option value="">系统默认输出</option>
+                            {webAudioOuts.map((d) => <option key={d.deviceId} value={d.deviceId}>{d.label}</option>)}
+                          </select>
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>输出电平</span>
+                          <select value={tcGainDb} onChange={(e) => setTcGainDb(Number(e.target.value))} className="w-full pro-select">
+                            <option value={-6}>-6 dBFS</option>
+                            <option value={-12}>-12 dBFS</option>
+                            <option value={-18}>-18 dBFS</option>
+                          </select>
+                        </label>
+                      </div>
+                    ) : (
+                      <label className="block space-y-1">
+                        <span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>LTC 输入声卡</span>
+                        <select value={tcInDeviceId} onChange={(e) => setTcInDeviceId(e.target.value)} className="w-full pro-select">
+                          <option value="">系统默认输入</option>
+                          {webAudioIns.map((d) => <option key={d.deviceId} value={d.deviceId}>{d.label}</option>)}
+                        </select>
+                      </label>
                     )}
                   </div>
                 )}
@@ -2987,42 +3168,116 @@ export const AppConsole: React.FC = () => {
           })()}
         </div>
 
-        {/* Right Controls + Native Frameless Window Controls */}
-        <div className="flex flex-col justify-between h-full py-2 items-end shrink-0 z-10 app-no-drag">
-          <div className="flex items-center gap-1.5">
-            <button onClick={() => setHotkeyArmed((a) => !a)} className="px-2.5 py-1 text-[11px] pro-btn flex items-center gap-1">
-              <span className="w-1.5 h-1.5 rounded-full" style={{ background: hotkeyArmed ? 'var(--ok)' : 'var(--text-muted)' }} />
-              <span>{hotkeyArmed ? '单键触发: 开' : '单键触发: 关'}</span>
-            </button>
-            <button onClick={() => setShowLock((l) => !l)} className="px-2.5 py-1 text-[11px] pro-btn" style={showLock ? { borderColor: 'var(--warn)', color: 'var(--warn)' } : undefined}>
-              {showLock ? '演出已锁' : '演出锁'}
-            </button>
-            {platform !== 'darwin' && (
-              <button onClick={() => setModal('backup')} className="px-2.5 py-1 text-[11px] pro-btn flex items-center gap-1.5">
-                <span className="w-1.5 h-1.5 rounded-full" style={{ background: backupRole === 'off' ? 'var(--text-muted)' : 'var(--ok)' }} />
-                <span>主备联机</span>
-              </button>
-            )}
-            {platform !== 'darwin' && (
-              <div className="flex items-center gap-1 pl-2 ml-1 border-l" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
-                <button onClick={() => window.svpApi?.winMinimize()} className="w-7 h-6 flex items-center justify-center rounded hover:bg-white/10">—</button>
-                <button onClick={() => window.svpApi?.winMaximize()} className="w-7 h-6 flex items-center justify-center rounded hover:bg-white/10">□</button>
-                <button onClick={() => setQuitModalOpen(true)} className="w-7 h-6 flex items-center justify-center rounded hover:bg-rose-600/80 hover:text-white">✕</button>
+        {/* ================= RIGHT: REDESIGNED MASTER CONTROL CONSOLE (NO 单键触发, Labeled Faders + Tactile Keys) ================= */}
+        <div className="flex items-center gap-2 shrink-0 z-10 app-no-drag">
+          {/* Master Brightness & Volume Rack (52px tall) */}
+          <div
+            className="h-[52px] px-2.5 rounded-[7px] border flex items-center gap-2"
+            style={{
+              background: 'linear-gradient(180deg, #161a22 0%, #101319 100%)',
+              borderColor: '#2d3342',
+              boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.07), 0 2px 8px rgba(0,0,0,0.45)'
+            }}>
+            <span
+              className="mono text-[9px] font-extrabold tracking-[1.4px] pr-1.5 border-r h-[36px] flex items-center justify-center select-none"
+              style={{ writingMode: 'vertical-rl', color: '#22c55e', borderColor: '#282e3b' }}>
+              MASTER
+            </span>
+
+            <div className="flex flex-col justify-center gap-1.5">
+              {/* Labeled Master Brightness Row */}
+              <div className="flex items-center gap-1.5">
+                <span className="flex items-center gap-1 w-[46px] text-[11px] font-bold shrink-0" style={{ color: '#cbd5e1' }}>
+                  <svg viewBox="0 0 24 24" className="w-[13px] h-[13px] shrink-0" fill="none" stroke="#fbbf24" strokeWidth="2.2" strokeLinecap="round">
+                    <circle cx="12" cy="12" r="4" />
+                    <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+                  </svg>
+                  <span>亮度</span>
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={masterBrightness}
+                  onChange={(e) => setMasterBrightness(Number(e.target.value))}
+                  className="console-slider dim"
+                  style={{ background: `linear-gradient(90deg, #f59e0b 0%, #f59e0b ${masterBrightness}%, #080a0e ${masterBrightness}%)` }}
+                />
+                <span className="mono text-[11px] font-bold w-[34px] text-right" style={{ color: '#f1f5f9' }}>{masterBrightness}%</span>
               </div>
-            )}
+
+              {/* Labeled Master Volume Row */}
+              <div className="flex items-center gap-1.5">
+                <span className="flex items-center gap-1 w-[46px] text-[11px] font-bold shrink-0" style={{ color: '#cbd5e1' }}>
+                  <svg viewBox="0 0 24 24" className="w-[13px] h-[13px] shrink-0" fill="none" stroke="#34d399" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                    <path d="M15.54 8.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14" />
+                  </svg>
+                  <span>音量</span>
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={masterVolume}
+                  onChange={(e) => setMasterVolume(Number(e.target.value))}
+                  className="console-slider vol"
+                  style={{ background: `linear-gradient(90deg, #10b981 0%, #10b981 ${masterVolume}%, #080a0e ${masterVolume}%)` }}
+                />
+                <span className="mono text-[11px] font-bold w-[34px] text-right" style={{ color: '#f1f5f9' }}>{masterVolume}%</span>
+              </div>
+            </div>
           </div>
-          <div className="flex items-center gap-2.5">
-            <span className="mono text-[10px] font-bold tracking-wider" style={{ color: 'var(--ok)' }}>MASTER</span>
-            <div className="flex items-center gap-1">
-              <input type="range" min={0} max={100} value={masterBrightness} onChange={(e) => setMasterBrightness(Number(e.target.value))} className="pro-slider w-16" />
-              <span className="mono text-[10px] w-7 text-right" style={{ color: 'var(--text-secondary)' }}>{masterBrightness}%</span>
-            </div>
-            <div className="flex items-center gap-1">
-              <input type="range" min={0} max={100} value={masterVolume} onChange={(e) => setMasterVolume(Number(e.target.value))} className="pro-slider w-16" />
-              <span className="mono text-[10px] w-7 text-right" style={{ color: 'var(--text-secondary)' }}>{masterVolume}%</span>
-            </div>
-            <button onClick={() => setHold((h) => !h)} className="px-2.5 py-0.5 text-[10px] font-bold pro-btn tracking-wider" style={hold ? { background: 'var(--warn)', color: '#000' } : undefined}>HOLD</button>
-            <button onClick={() => setBlackout((b) => !b)} className="px-2.5 py-0.5 text-[10px] font-bold pro-btn tracking-wider" style={blackout ? { background: 'var(--danger)', color: '#fff' } : undefined}>BLACKOUT</button>
+
+          {/* Prominent 52px Tactile HOLD & BLACKOUT & Show Lock Keys */}
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={() => setHold((h) => !h)}
+              className="h-[52px] min-w-[74px] px-2.5 rounded-[7px] flex flex-col items-center justify-center gap-0.5 transition-all"
+              style={hold
+                ? {
+                    background: 'linear-gradient(180deg, #eab308 0%, #ca8a04 100%)',
+                    border: '1.5px solid #fef08a',
+                    color: '#09090b',
+                    boxShadow: '0 0 16px rgba(234, 179, 8, 0.55)'
+                  }
+                : {
+                    background: 'linear-gradient(180deg, #212632 0%, #151922 100%)',
+                    border: '1.5px solid rgba(234, 179, 8, 0.42)',
+                    boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.12), inset 0 -2px 0 rgba(0,0,0,0.55), 0 3px 8px rgba(0,0,0,0.55)'
+                  }}>
+              <span className="text-[12px] font-extrabold tracking-wide leading-none" style={{ color: hold ? '#09090b' : '#fde047' }}>⏸ HOLD</span>
+              <span className="text-[10px] font-semibold leading-none mt-0.5" style={{ color: hold ? '#09090b' : '#94a3b8' }}>冻结输出</span>
+            </button>
+
+            <button
+              onClick={() => setBlackout((b) => !b)}
+              className="h-[52px] min-w-[88px] px-2.5 rounded-[7px] flex flex-col items-center justify-center gap-0.5 transition-all"
+              style={blackout
+                ? {
+                    background: 'linear-gradient(180deg, #ef4444 0%, #b91c1c 100%)',
+                    border: '1.5px solid #fecaca',
+                    color: '#fff',
+                    boxShadow: '0 0 18px rgba(239, 68, 68, 0.6)'
+                  }
+                : {
+                    background: 'linear-gradient(180deg, #212632 0%, #151922 100%)',
+                    border: '1.5px solid rgba(239, 68, 68, 0.45)',
+                    boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.12), inset 0 -2px 0 rgba(0,0,0,0.55), 0 3px 8px rgba(0,0,0,0.55)'
+                  }}>
+              <span className="text-[12px] font-extrabold tracking-wide leading-none" style={{ color: blackout ? '#fff' : '#fca5a5' }}>■ BLACKOUT</span>
+              <span className="text-[10px] font-semibold leading-none mt-0.5" style={{ color: blackout ? '#fff' : '#94a3b8' }}>黑场输出</span>
+            </button>
+
+            <button
+              onClick={() => setShowLock((l) => !l)}
+              className="h-[52px] min-w-[54px] px-2 rounded-[7px] border flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold transition-colors"
+              style={showLock
+                ? { background: 'rgba(234, 179, 8, 0.16)', borderColor: '#eab308', color: '#fde047' }
+                : { background: 'linear-gradient(180deg, #1b1f29 0%, #13161e 100%)', borderColor: '#303746', color: '#cbd5e1' }}>
+              <span className="text-[13px] leading-none">{showLock ? '🔒' : '🔓'}</span>
+              <span className="leading-none mt-0.5">{showLock ? '已锁定' : '演出锁'}</span>
+            </button>
           </div>
         </div>
       </header>
@@ -3172,7 +3427,7 @@ export const AppConsole: React.FC = () => {
                     else if (m.pattern === 'strobe') bg = 'linear-gradient(135deg,#fff 50%,#09090b 50%)';
                     else if (m.pattern === 'radar') bg = 'radial-gradient(circle, rgba(34,211,238,0.45) 0%, #07090d 72%)';
                     else if (m.pattern === 'breathe') bg = `linear-gradient(135deg, ${(m.params?.colors || ['#0ea5e9', '#6366f1', '#ec4899']).join(', ')})`;
-                    else if (m.pattern === 'audio') bg = 'linear-gradient(135deg,#b45309,#1c1408)';
+                    else if (m.type === 'audio') bg = 'linear-gradient(135deg,#b45309,#1c1408)';
                     const isPvw = preview.mode === 'media' && preview.mediaId === m.id;
                     return (
                       <div key={m.id} id={`media_card_${m.id}`} draggable
@@ -3184,6 +3439,7 @@ export const AppConsole: React.FC = () => {
                         className={`media-card ${selectedMediaId === m.id ? 'selected' : ''}`}>
                         <div className="w-12 h-8 rounded shrink-0 flex items-center justify-center border" style={{ background: bg, borderColor: 'rgba(255,255,255,0.14)' }}>
                           {m.pattern === 'screenid' && <span className="mono text-[10px] font-bold text-white">{String(m.params?.screenNum ?? 1).padStart(2, '0')}</span>}
+                          {m.type === 'audio' && <span className="mono text-[10px] font-bold text-amber-200">{m.id === 'ta1' ? 'L/R' : '♪ WAV'}</span>}
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-1">
@@ -3568,7 +3824,7 @@ export const AppConsole: React.FC = () => {
 
                               const media = cell ? findMedia(cell.mediaId) : null;
                               const isSelC = inspectorTarget === 'cell' && selectedCell.layerIdx === lIdx && selectedCell.cueIdx === cIdx;
-                              const isActC = cIdx === activeCueIdx && !!media && playState !== 'stopped';
+                              const isActC = cIdx === activeCueIdx && !!media && playState !== 'stopped' && (!soloLayerId || l.id === soloLayerId);
                               const isPvwCell = preview.mode === 'media' && preview.layerIdx === lIdx && preview.cueIdx === cIdx;
                               return (
                                 <td key={cue.id}
@@ -3580,13 +3836,18 @@ export const AppConsole: React.FC = () => {
                                   onDragOver={(e) => e.preventDefault()}
                                   onDrop={(e) => {
                                     e.preventDefault();
-                                    // 1) Move cell to another cell
+                                    // 1) Move cell to another cell (strictly isolated: audio <-> audio only, video/image <-> video layer only)
                                     const cellRaw = e.dataTransfer.getData('text/svp-cell');
                                     if (cellRaw) {
                                       try {
                                         const src = JSON.parse(cellRaw) as { lIdx: number; cIdx: number };
                                         if (src.lIdx === lIdx && src.cIdx === cIdx) return;
                                         if (layers[src.lIdx]?.kind === 'label') return;
+                                        {
+                                          const sc = cells[cellKey(src.lIdx, src.cIdx) || ''];
+                                          const sm = sc ? findMedia(sc.mediaId) : null;
+                                          if (!isMediaCompatibleWithLayer(l, sm)) return;
+                                        }
                                         if (isCellPlaying(src.lIdx, src.cIdx)) {
                                           showToastMsg('播放中的单元格不支持移动位置');
                                           return;
@@ -3607,10 +3868,10 @@ export const AppConsole: React.FC = () => {
                                       } catch { /* ignore */ }
                                       return;
                                     }
-                                    // 2) Drag from Media Library (supports live hot-replace even while playing!)
+                                    // 2) Drag from Media Library (audio layer accepts audio ONLY; video layer rejects audio!)
                                     const mid = e.dataTransfer.getData('text/svp-media-id');
                                     const m = findMedia(mid);
-                                    if (!m) return;
+                                    if (!isMediaCompatibleWithLayer(l, m) || !m) return;
                                     setCells((prev) => ({ ...prev, [k]: createCellData(m, cues[0]?.id || '') }));
                                     setSelectedCell({ layerIdx: lIdx, cueIdx: cIdx }); setInspectorTarget('cell');
                                   }}
@@ -4031,7 +4292,7 @@ export const AppConsole: React.FC = () => {
                             <label className="block"><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>缩放模式</span><select value={cell.scaleMode} onChange={(e) => updateCell({ scaleMode: e.target.value as ScaleMode })} className="mt-0.5 w-full pro-select">{SCALE_MODES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}</select></label>
                           </div>
                           {cell.playMode === 'jump_cue' && <select value={cell.jumpTargetCueId} onChange={(e) => updateCell({ jumpTargetCueId: e.target.value })} className="w-full pro-select" style={{ borderColor: 'var(--accent)' }}>{cues.map((q) => <option key={q.id} value={q.id}>{q.title} · {q.name}</option>)}</select>}
-                          {cell.playMode === 'jump_media' && <select value={cell.jumpTargetMediaId} onChange={(e) => updateCell({ jumpTargetMediaId: e.target.value })} className="w-full pro-select" style={{ borderColor: 'var(--accent)' }}>{userMedia.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select>}
+                          {cell.playMode === 'jump_media' && <select value={cell.jumpTargetMediaId} onChange={(e) => updateCell({ jumpTargetMediaId: e.target.value })} className="w-full pro-select" style={{ borderColor: 'var(--accent)' }}>{userMedia.filter((m) => isMediaCompatibleWithLayer(layers[selectedCell.layerIdx], m)).map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select>}
                           <div className="grid grid-cols-2 gap-1.5">
                             <label className="block"><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>叠加模式</span><select value={cell.blendMode} onChange={(e) => updateCell({ blendMode: e.target.value as BlendMode })} className="mt-0.5 w-full pro-select">{BLEND_MODES.map((b) => <option key={b.id} value={b.id}>{b.label}</option>)}</select></label>
                             <label className="block"><span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>倍速</span><select value={cell.speed} onChange={(e) => updateCell({ speed: Number(e.target.value) })} className="mt-0.5 w-full pro-select"><option value={0.5}>0.5×</option><option value={1}>1.0×</option><option value={1.5}>1.5×</option><option value={2}>2.0×</option></select></label>
@@ -4044,10 +4305,10 @@ export const AppConsole: React.FC = () => {
                           <div className="rounded border overflow-hidden" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>
                             <button onClick={() => toggleAcc('crop')} className="w-full px-3 py-2 flex items-center justify-between text-[11px] font-semibold"><span>裁剪</span><span>{acc.crop ? '▾' : '▸'}</span></button>
                             {acc.crop && <div className="p-2.5 space-y-1.5 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
-                              <ParamRow label="上裁剪" val={cell.crop.top} min={0} max={45} onChange={(v) => updateCell({ crop: { ...cell.crop, top: v } })} />
-                              <ParamRow label="下裁剪" val={cell.crop.bottom} min={0} max={45} onChange={(v) => updateCell({ crop: { ...cell.crop, bottom: v } })} />
-                              <ParamRow label="左裁剪" val={cell.crop.left} min={0} max={45} onChange={(v) => updateCell({ crop: { ...cell.crop, left: v } })} />
-                              <ParamRow label="右裁剪" val={cell.crop.right} min={0} max={45} onChange={(v) => updateCell({ crop: { ...cell.crop, right: v } })} />
+                              <ParamRow label="上裁剪" val={cell.crop.top} min={0} max={100} onChange={(v) => updateCell({ crop: { ...cell.crop, top: v } })} />
+                              <ParamRow label="下裁剪" val={cell.crop.bottom} min={0} max={100} onChange={(v) => updateCell({ crop: { ...cell.crop, bottom: v } })} />
+                              <ParamRow label="左裁剪" val={cell.crop.left} min={0} max={100} onChange={(v) => updateCell({ crop: { ...cell.crop, left: v } })} />
+                              <ParamRow label="右裁剪" val={cell.crop.right} min={0} max={100} onChange={(v) => updateCell({ crop: { ...cell.crop, right: v } })} />
                             </div>}
                           </div>
                           <div className="rounded border overflow-hidden" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>

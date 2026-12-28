@@ -266,9 +266,8 @@ function createMainWindow() {
       {
         label: '输出',
         submenu: [
-          { label: '启用 / 关闭输出', accelerator: 'CmdOrCtrl+Shift+O', click: () => sendAct('out.toggle') },
-          { label: '启用输出', click: () => sendAct('out.enable') },
-          { label: '关闭输出', click: () => sendAct('out.disable') },
+          { label: '启用输出', accelerator: 'CmdOrCtrl+Shift+O', click: () => sendAct('out.enable') },
+          { label: '关闭输出', accelerator: 'CmdOrCtrl+Alt+O', click: () => sendAct('out.disable') },
           { type: 'separator' },
           { label: '导出屏幕截图…', click: () => sendAct('out.cap_screen') },
           { label: '导出舞台截图…', click: () => sendAct('out.cap_stage') }
@@ -450,7 +449,27 @@ ipcMain.handle('svp:get-env', () => {
         dxv3Supported: true,
         maxOutputs: process.platform === 'darwin' ? 2 : 4
       };
-  return { platform: process.platform, displays, engineInfo };
+  const audioDirs = [
+    path.join(process.resourcesPath || '', 'builtin-audio'),
+    path.join(__dirname, '..', 'resources', 'builtin-audio')
+  ];
+  const findAudio = (fn: string) => {
+    for (const d of audioDirs) {
+      const p = path.join(d, fn);
+      if (d && fs.existsSync(p)) {
+        let sizeBytes = 0;
+        try { sizeBytes = fs.statSync(p).size; } catch { /* ignore */ }
+        return { path: p, mediaUrl: `svp-media://${encodeURIComponent(p)}`, sizeBytes };
+      }
+    }
+    return null;
+  };
+  const builtinAudio = {
+    lrTest: findAudio('lr_channel_test.wav'),
+    soundcheck: findAudio('stage_soundcheck_ambient.wav'),
+    groove: findAudio('stage_electronic_pulse.wav')
+  };
+  return { platform: process.platform, displays, engineInfo, builtinAudio };
 });
 
 ipcMain.handle('svp:import-media-files', async () => {
@@ -591,8 +610,8 @@ function probeLocalFile(filePath: string) {
     format,
     sizeBytes,
     hasAlpha,
-    needsDecode: isProCodec,
-    pipeline: isProCodec ? 'Native FFmpeg HAP/DXV3 Decode' : (probe?.pipeline || 'GPU Hardware Decode'),
+    needsDecode: false,
+    pipeline: isProCodec ? 'Native C++ libmpv HAP/DXV3 Direct' : (probe?.pipeline || 'GPU Hardware Decode'),
     width: probe?.width || 1920,
     height: probe?.height || 1080,
     duration: probe?.durationSec || (isImage ? 0 : 60)

@@ -81,6 +81,7 @@ bool loadLibrary(std::string& outError) {
   ok &= loadSym(g_api.set_property_string, "mpv_set_property_string");
   ok &= loadSym(g_api.get_property, "mpv_get_property");
   ok &= loadSym(g_api.get_property_string, "mpv_get_property_string");
+  ok &= loadSym(g_api.observe_property, "mpv_observe_property");
   ok &= loadSym(g_api.free_mem, "mpv_free");
   ok &= loadSym(g_api.command, "mpv_command");
   ok &= loadSym(g_api.command_async, "mpv_command_async");

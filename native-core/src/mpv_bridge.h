@@ -23,6 +23,13 @@ enum mpv_event_id : int {
   MPV_EVENT_END_FILE = 7,
   MPV_EVENT_FILE_LOADED = 8,
   MPV_EVENT_PLAYBACK_RESTART = 21,
+  MPV_EVENT_PROPERTY_CHANGE = 22,
+};
+
+struct mpv_event_property {
+  const char* name;
+  int format;
+  void* data;
 };
 
 struct mpv_event {
@@ -84,6 +91,7 @@ struct Api {
   int (*set_property_string)(mpv_handle* ctx, const char* name, const char* data) = nullptr;
   int (*get_property)(mpv_handle* ctx, const char* name, int format, void* data) = nullptr;
   char* (*get_property_string)(mpv_handle* ctx, const char* name) = nullptr;
+  int (*observe_property)(mpv_handle* mpv, uint64_t reply_userdata, const char* name, int format) = nullptr;
   void (*free_mem)(void* data) = nullptr;
   int (*command)(mpv_handle* ctx, const char** args) = nullptr;
   int (*command_async)(mpv_handle* ctx, uint64_t reply_userdata, const char** args) = nullptr;

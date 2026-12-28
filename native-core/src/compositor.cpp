@@ -137,14 +137,26 @@ void main() {
     }
   }
 
-  // Feather from the cropped edge inward across the remaining visible span (0..100%)
+  // 5th-order Smootherstep feather from the cropped edge inward across the remaining visible span (0..100%)
   float remH = max(0.001, 1.0 - uCrop.x - uCrop.y);
   float remW = max(0.001, 1.0 - uCrop.z - uCrop.w);
   float fFactor = 1.0;
-  if (uFeather.x > 0.001) fFactor *= smoothstep(uCrop.x, uCrop.x + uFeather.x * remH, dTop);
-  if (uFeather.y > 0.001) fFactor *= smoothstep(uCrop.y, uCrop.y + uFeather.y * remH, dBot);
-  if (uFeather.z > 0.001) fFactor *= smoothstep(uCrop.z, uCrop.z + uFeather.z * remW, dLeft);
-  if (uFeather.w > 0.001) fFactor *= smoothstep(uCrop.w, uCrop.w + uFeather.w * remW, dRight);
+  if (uFeather.x > 0.001) {
+    float t = clamp((dTop - uCrop.x) / max(0.0001, uFeather.x * remH), 0.0, 1.0);
+    fFactor *= t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+  }
+  if (uFeather.y > 0.001) {
+    float t = clamp((dBot - uCrop.y) / max(0.0001, uFeather.y * remH), 0.0, 1.0);
+    fFactor *= t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+  }
+  if (uFeather.z > 0.001) {
+    float t = clamp((dLeft - uCrop.z) / max(0.0001, uFeather.z * remW), 0.0, 1.0);
+    fFactor *= t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+  }
+  if (uFeather.w > 0.001) {
+    float t = clamp((dRight - uCrop.w) / max(0.0001, uFeather.w * remW), 0.0, 1.0);
+    fFactor *= t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+  }
 
   if (uFeatherAlpha != 0) {
     alpha *= fFactor * uOpacity;
@@ -385,8 +397,9 @@ void StageCompositor::renderStage(
     int srcW = stageW_, srcH = stageH_;
 
     if (slot.media && slot.media->kind == MediaKind::Pattern && slot.media->pattern != PatternKind::None) {
-      int pw = std::clamp(static_cast<int>(p.w), 64, 4096);
-      int ph = std::clamp(static_cast<int>(p.h), 64, 4096);
+      // Canonical 16:9 test pattern source so Fit / Fill / Stretch work identically on 1:2 vertical side wings
+      constexpr int pw = 1920;
+      constexpr int ph = 1080;
       texId = patternRenderer.renderPattern(slot.media->pattern, slot.media->patternParams, pw, ph, timeSec);
       srcW = pw;
       srcH = ph;
@@ -417,10 +430,10 @@ void StageCompositor::renderStage(
     float gGain  = (p.rgb[1] / 255.0f) * (c ? (c->color.rgb[1] / 255.0f) : 1.0f);
     float bGain  = (p.rgb[2] / 255.0f) * (c ? (c->color.rgb[2] / 255.0f) : 1.0f);
 
-    float cropT = std::clamp((p.cropTop + (c ? c->crop.top : 0.0f)) / 100.0f, 0.0f, 0.48f);
-    float cropB = std::clamp((p.cropBottom + (c ? c->crop.bottom : 0.0f)) / 100.0f, 0.0f, 0.48f);
-    float cropL = std::clamp((p.cropLeft + (c ? c->crop.left : 0.0f)) / 100.0f, 0.0f, 0.48f);
-    float cropR = std::clamp((p.cropRight + (c ? c->crop.right : 0.0f)) / 100.0f, 0.0f, 0.48f);
+    float cropT = std::clamp((p.cropTop + (c ? c->crop.top : 0.0f)) / 100.0f, 0.0f, 1.0f);
+    float cropB = std::clamp((p.cropBottom + (c ? c->crop.bottom : 0.0f)) / 100.0f, 0.0f, 1.0f);
+    float cropL = std::clamp((p.cropLeft + (c ? c->crop.left : 0.0f)) / 100.0f, 0.0f, 1.0f);
+    float cropR = std::clamp((p.cropRight + (c ? c->crop.right : 0.0f)) / 100.0f, 0.0f, 1.0f);
 
     float featT = std::clamp((p.featherTop + (c ? c->feather.top : 0.0f)) / 100.0f, 0.0f, 1.0f);
     float featB = std::clamp((p.featherBottom + (c ? c->feather.bottom : 0.0f)) / 100.0f, 0.0f, 1.0f);

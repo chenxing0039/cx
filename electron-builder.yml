@@ -16,6 +16,8 @@ extraResources:
     to: native/svp_native_engine.node
   - from: resources/engine
     to: engine
+  - from: resources/builtin-audio
+    to: builtin-audio
 fileAssociations:
   - ext: svp
     name: Stage Visual Player Project

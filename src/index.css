@@ -262,3 +262,35 @@ input[type="range"].pro-slider::-webkit-slider-thumb {
 .vu-bar-gradient { position: absolute; inset: 1px; border-radius: 2px; background: linear-gradient(180deg, #ff4d4d 0%, #ff6b3d 6%, #fb9633 14%, #f4d344 26%, #9ce36b 42%, #38d9f0 64%, #2ee57b 85%, #18b860 100%); }
 .vu-bar-mask { position: absolute; top: 0; left: 0; right: 0; background: rgba(8, 9, 12, 0.92); transition: height 45ms linear; }
 .cell-drop-active { outline: 1px dashed var(--accent) !important; background: var(--accent-soft) !important; }
+
+.console-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 92px;
+  height: 8px;
+  border-radius: 999px;
+  background: #080a0e;
+  border: 1px solid #303746;
+  outline: none;
+  cursor: ew-resize;
+}
+.console-slider.dim::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fbbf24;
+  border: 2px solid #0e1013;
+  box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.5), 0 2px 4px rgba(0, 0, 0, 0.6);
+}
+.console-slider.vol::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #34d399;
+  border: 2px solid #0e1013;
+  box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.5), 0 2px 4px rgba(0, 0, 0, 0.6);
+}

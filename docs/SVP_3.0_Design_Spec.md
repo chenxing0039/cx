@@ -455,3 +455,20 @@
 8. **真实生效的撤销功能（`Ctrl+Z` / `⌘Z`）**：实现 40 步防抖状态快照栈（自动过滤播放时间跳动），编辑/增删/移动/复制粘贴屏幕、图层、Cue 与单元格均可真正撤销恢复。
 9. **Cue「停止（■）」与「重置（↺）」彻底区分**：停止按钮在 C++ 引擎与回退渲染器中均立即卸载播放并输出纯黑场；重置按钮保持回到第一帧（播放中从头播，暂停中停第一帧）。
 10. **macOS 舞台预览区音柱同步**：已同步 Windows 版本的 `0..-60 dBFS` 广电六段平滑渐变音柱（含 `PK/CL` 指示灯，无白色峰值线），并恢复 Windows + macOS M 芯片 + macOS Intel 三端同步打包。
+
+### 26.8 多图层播放卡顿与尾帧抽搐根治 + 音视频层双向隔离 + 独立立体声试音 WAV + 顶栏防遮挡重排
+1. **Windows / macOS 多图层同时播放卡顿根治（1×1920 输出 + 4×1920 图层满帧 60fps）**：
+   - 修复 `libmpv` `mpv_render_context_report_swap` 仅在 `MPV_RENDER_UPDATE_FRAME` 时调用导致的 24/25/30fps 视频 50ms VO 超时跳帧问题，改为每次物理 VSync 翻转后统一向所有活动图层发送 VSync 心跳，并设置 `MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME = 0`、`video-timing-offset = 0`、`profile = fast`、每层 `vd-lavc-threads = 4`（避免 4 层 × 17 线程 CPU 抢占抖动）与 `hwdec = auto`。
+   - 移除 `OutputManager::presentAll` 中 `glFinish()` 及与 `glfwSwapInterval(1)` 双重阻塞的 `DwmFlush()`，消除 Double-VSync 掉半帧（30fps 抖动）；启用 Windows `timeBeginPeriod(1)` 1ms 高精度多媒体定时器。
+   - 舞台预览回读升级为双缓冲 `GL_PIXEL_PACK_BUFFER` 异步 DMA PBO（零流水线停顿）；`LayerPlayer` 属性读取改为 `mpv_observe_property` 异步事件推送（零跨线程锁等待）；单 1920×1080 舞台时合成器 FBO 动态保持 1920×1080（减少 75% 显存带宽）；消除前端 250ms 定时器触发的无意义全量 React 重渲染。
+2. **播放结束停在最后一帧“来回抽搐”彻底修复（Windows + macOS 双端同步）**：
+   - 查明根因：① 多图层时钟同步（`playbackSync`）在某图层已达 EOF 停帧（`keep-open=yes`）时仍将其选为参考时钟或对其执行 `fmod` 循环 `seekAbsolute`，导致每 0.25~0.35s 在尾帧附近反复回跳抽搐；② `sync_scene` 在图层 `eof-reached` 状态下重复下发 `pause=no`；③ HTML5 回退渲染器未区分 `hold_last` 与 `loop`，在 `vid.ended` 后每帧重复调用 `vid.play()`。
+   - 修复方案：`LayerPlayer` 监听 `eof-reached` 与 `pause` 状态，EOF 停帧期间禁止误解除暂停；多图层同步严格跳过已暂停/已 EOF 图层，且对非循环图层禁止 `fmod` 回绕与尾段 0.25s 内强制 Seek；前端回退渲染器同步按 `cell.playMode === 'loop'` 控制 `loop` 属性并拦截 `ended` 后重播。
+3. **Run Show 音频层与视频层双向严格隔离 + 内置独立立体声试音音频**：
+   - 音频层（`Audio`）仅允许拖入/移动/粘贴音频文件（拒绝视频与图片）；视频图层（`Layer`）仅允许视频与图片（拒绝纯音频文件）。
+   - 移除旧版无声动画测试项，新增 3 个独立 48kHz 16-bit 立体声无版权 WAV 文件：`左右声道测试 · L/R 立体声`（左声道独立脉冲 / 右声道独立脉冲 / 双声道和弦 / 左右声像扫频）、`试音音乐 01 · Stage Ambient`、`试音音乐 02 · Warm Groove`。
+4. **输出菜单直接绑定快捷键（移除多余独立开关项）**：
+   - 移除输出菜单中多余的「启用 / 关闭输出」独立切换项，直接在「启用输出」（`Ctrl+Shift+O` / `⌘⇧O`）和「关闭输出」（`Ctrl+Alt+O` / `⌘⌥O`）上原生支持快捷键并显示键位提示。
+5. **顶部控制栏防遮挡重排 + M 芯片 HAP 零转码直通**：
+   - Windows 采用「28px 顶部菜单窗口栏 + 64px 主控台栏」双行结构，macOS 采用 64px 单行结构；倒计时与时间码模块加高至 `52px`（倒计时主字号 `22px` + 底部进度条），中央轨道基于 `ResizeObserver` 自动防碰撞与窄屏紧凑自适应，绝不遮挡右侧 Master；删除「单键触发」按钮；Master 亮度与音量增设清晰图标与文字标识，HOLD（冻结输出）与 BLACKOUT（黑场输出）升级为 `52px` 高辨识度实体控台按键。
+   - 移除导入 HAP/DXV3 时的旧版 FFmpeg 转码路径，并在 `PreviewHttpServer` 补齐 macOS POSIX Socket 支持、CI 切换至原生 Apple Silicon `macos-14` 构建器。

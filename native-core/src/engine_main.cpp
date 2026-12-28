@@ -16,6 +16,7 @@
 #include <chrono>
 #include <clocale>
 #include <cstdio>
+#include <cstring>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -24,6 +25,14 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <mmsystem.h>
+#endif
 
 using json = nlohmann::json;
 using namespace svp;
@@ -109,6 +118,9 @@ void parseKeying(const json& j, KeyingParams& k) {
 struct ReadbackFbo {
   GLuint fbo = 0;
   GLuint tex = 0;
+  GLuint pbo[2] = { 0, 0 };
+  int pboIdx = 0;
+  bool pboPrimed = false;
   int w = 0, h = 0;
   std::vector<uint8_t> rgb;
 
@@ -125,12 +137,54 @@ struct ReadbackFbo {
     gl::glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
     gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
     w = nw; h = nh;
-    rgb.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 3);
+    size_t bytes = static_cast<size_t>(w) * static_cast<size_t>(h) * 3;
+    rgb.resize(bytes);
+    if (gl::glMapBuffer && gl::glUnmapBuffer) {
+      if (!pbo[0]) gl::glGenBuffers(2, pbo);
+      for (int i = 0; i < 2; ++i) {
+        gl::glBindBuffer(GL_PIXEL_PACK_BUFFER, pbo[i]);
+        gl::glBufferData(GL_PIXEL_PACK_BUFFER, static_cast<GLsizeiptr>(bytes), nullptr, GL_STREAM_READ);
+      }
+      gl::glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+      pboIdx = 0;
+      pboPrimed = false;
+    }
+  }
+
+  // Zero-stall async DMA readback: kicks off read into pbo[writeIdx], maps previous frame from pbo[readIdx]
+  bool readAsync() {
+    if (!gl::glMapBuffer || !gl::glUnmapBuffer || !pbo[0]) {
+      glPixelStorei(GL_PACK_ALIGNMENT, 1);
+      glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
+      return true;
+    }
+    int writeIdx = pboIdx;
+    int readIdx = 1 - pboIdx;
+    pboIdx = readIdx;
+
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    gl::glBindBuffer(GL_PIXEL_PACK_BUFFER, pbo[writeIdx]);
+    glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, nullptr);
+
+    bool gotFrame = false;
+    if (pboPrimed) {
+      gl::glBindBuffer(GL_PIXEL_PACK_BUFFER, pbo[readIdx]);
+      if (void* ptr = gl::glMapBuffer(GL_PIXEL_PACK_BUFFER, GL_READ_ONLY)) {
+        std::memcpy(rgb.data(), ptr, rgb.size());
+        gl::glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+        gotFrame = true;
+      }
+    }
+    pboPrimed = true;
+    gl::glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    return gotFrame;
   }
 
   void destroy() {
+    if (pbo[0]) { gl::glDeleteBuffers(2, pbo); pbo[0] = pbo[1] = 0; }
     if (fbo) { gl::glDeleteFramebuffers(1, &fbo); fbo = 0; }
     if (tex) { glDeleteTextures(1, &tex); tex = 0; }
+    pboPrimed = false;
   }
 };
 
@@ -138,6 +192,9 @@ struct ReadbackFbo {
 
 int main() {
   std::setlocale(LC_NUMERIC, "C");
+#ifdef _WIN32
+  timeBeginPeriod(1);
+#endif
 
   if (!glfwInit()) {
     emitJson({{"type", "error"}, {"message", "GLFW init failed"}});
@@ -640,12 +697,15 @@ int main() {
       );
       lp->updateAndRenderToFbo();
 
-      // Detect real EOF / trimOut / end-of-duration for non-looping cells & Cues so next_cue / jump_cue / stop_end fire!
+      // Detect real EOF / trimOut for non-looping cells & Cues so next_cue / jump_cue / stop_end fire cleanly without early cut or twitching!
       if (playState == "playing" && !isLoop && lp->hasMedia() && !lp->eofReported) {
-        bool hitTrimOut = (cell && cell->trimOut > 0.1 && lp->currentTime() >= cell->trimOut);
-        bool nearEnd = (lp->duration() > 0.5 && lp->currentTime() >= lp->duration() - 0.12);
-        if (lp->isEofReached() || hitTrimOut || nearEnd) {
+        bool hitTrimOut = (cell && cell->trimOut > 0.1 && (lp->duration() <= 0.0 || cell->trimOut < lp->duration() - 0.2) && lp->currentTime() >= cell->trimOut);
+        if (hitTrimOut) {
+          lp->setPaused(true);
+        }
+        if (lp->isEofReached() || hitTrimOut) {
           lp->eofReported = true;
+          lp->setDriftSpeedFactor(1.0);
           emitJson({
             {"type", "cell_eof"},
             {"layerId", lp->params.id},
@@ -659,33 +719,77 @@ int main() {
       }
     }
 
-    // Multi-layer drift-correction sync ONLY when playbackSync is enabled!
+    // Multi-layer drift-correction sync ONLY for actively playing, non-EOF layers when playbackSync is enabled!
+    // Never touches finished/holding layers and never wraps non-looping layers — completely eliminates end-of-video twitching!
     static double lastSyncCheck = 0.0;
-    if (playbackSync && playState == "playing" && !hold && (now - lastSyncCheck) >= 0.35) {
+    if (playbackSync && playState == "playing" && !hold && (now - lastSyncCheck) >= 0.25) {
       lastSyncCheck = now;
       double refTime = -1.0;
       float refSpeed = 1.0f;
+      std::string refId;
       for (const auto& s : renderSlots) {
-        if (s.player && s.player->hasMedia() && s.player->hasValidFrame() && s.player->duration() > 1.0) {
+        if (s.player && s.player->hasMedia() && !s.player->isPaused() && !s.player->isEofReached() && !s.player->eofReported && s.player->duration() > 1.0) {
+          if (!s.player->params.isAudioOnly && !s.player->hasValidFrame()) continue;
           refTime = s.player->currentTime();
           refSpeed = s.cell ? s.cell->speed : 1.0f;
+          refId = s.player->params.id;
+          s.player->setDriftSpeedFactor(1.0);
           break;
         }
       }
       if (refTime >= 0.2) {
+        bool cueOverridesLoop = (activeCueEndAction == "next" || activeCueEndAction == "jump" || activeCueEndAction == "black");
         for (auto& lp : layers) {
-          if (!lp || !lp->hasMedia() || !lp->hasValidFrame() || lp->duration() <= 1.0) continue;
+          if (!lp || lp->params.id == refId) continue;
+          if (!soloLayerId.empty() && lp->params.id != soloLayerId) {
+            lp->setDriftSpeedFactor(1.0);
+            continue;
+          }
+          if (!lp->hasMedia() || lp->isPaused() || lp->isEofReached() || lp->eofReported || lp->duration() <= 1.0) {
+            lp->setDriftSpeedFactor(1.0);
+            continue;
+          }
+          if (!lp->params.isAudioOnly && !lp->hasValidFrame()) {
+            lp->setDriftSpeedFactor(1.0);
+            continue;
+          }
           const CellConfig* c = nullptr;
           auto cit = cellMap.find(lp->params.id + "_" + activeCueId);
           if (cit != cellMap.end()) c = &cit->second;
           float sp = c ? c->speed : 1.0f;
-          if (std::abs(sp - refSpeed) > 0.01f) continue;
-          double target = std::fmod(refTime, lp->duration());
-          double drift = std::abs(lp->currentTime() - target);
-          if (drift > 0.12 && drift < (lp->duration() - 0.25)) {
+          if (std::abs(sp - refSpeed) > 0.01f) {
+            lp->setDriftSpeedFactor(1.0);
+            continue;
+          }
+          bool lpIsLoop = c ? (c->playMode == PlayEndAction::Loop && !cueOverridesLoop) : (activeCueEndAction == "loop");
+          double target = refTime;
+          if (lpIsLoop) {
+            target = std::fmod(refTime, lp->duration());
+          } else if (refTime >= lp->duration() - 0.25) {
+            // Non-looping follower is near/at its natural end while reference layer is longer: let it finish & hold cleanly!
+            lp->setDriftSpeedFactor(1.0);
+            continue;
+          }
+          if (target >= lp->duration() - 0.25 || lp->currentTime() >= lp->duration() - 0.25) {
+            lp->setDriftSpeedFactor(1.0);
+            continue;
+          }
+          double signedDrift = target - lp->currentTime();
+          double absDrift = std::abs(signedDrift);
+          if (absDrift > 0.65 && absDrift < (lp->duration() - 0.40)) {
+            lp->setDriftSpeedFactor(1.0);
             lp->seekAbsolute(target);
+          } else if (absDrift > 0.045 && absDrift <= 0.65) {
+            double nudge = std::clamp(signedDrift * 0.22, -0.045, 0.045);
+            lp->setDriftSpeedFactor(1.0 + nudge);
+          } else {
+            lp->setDriftSpeedFactor(1.0);
           }
         }
+      }
+    } else if (!playbackSync || playState != "playing" || hold) {
+      for (auto& lp : layers) {
+        if (lp) lp->setDriftSpeedFactor(1.0);
       }
     }
 
@@ -707,15 +811,11 @@ int main() {
       static_cast<float>(now)
     );
 
-    // 4. Present uncompressed shared VRAM texture to ALL physical extended outputs (pure black when stopped!)
-    GLuint outTex = hold ? compositor.holdTexture() : compositor.liveTexture();
-    outputs.presentAll(hiddenWin, outTex, compositor.logicalWidth(), compositor.logicalHeight(), screens, blackout || playState == "stopped");
-
-    // 5. Feed lightweight ~30fps GPU-downscaled preview frames to localhost MJPEG ONLY if UI is connected
+    // 4. Kick off lightweight ~30fps GPU-downscaled preview DMA via ZERO-STALL async PBO readback while hiddenWin is current
     if (now - lastPreviewSubmit >= 0.033) {
       lastPreviewSubmit = now;
       if (previewServer.hasStageClients()) {
-        int pw = 960;
+        int pw = 768;
         int ph = std::max(180, static_cast<int>(std::round(pw * (static_cast<double>(compositor.height()) / std::max(1, compositor.width())))));
         stageReadback.ensure(pw, ph);
         gl::glBindFramebuffer(GL_READ_FRAMEBUFFER, stageSrcFbo);
@@ -723,10 +823,9 @@ int main() {
         gl::glBindFramebuffer(GL_DRAW_FRAMEBUFFER, stageReadback.fbo);
         gl::glBlitFramebuffer(0, 0, compositor.width(), compositor.height(), 0, 0, pw, ph, GL_COLOR_BUFFER_BIT, GL_LINEAR);
         gl::glBindFramebuffer(GL_READ_FRAMEBUFFER, stageReadback.fbo);
-        glPixelStorei(GL_PACK_ALIGNMENT, 1);
-        glReadPixels(0, 0, pw, ph, GL_RGB, GL_UNSIGNED_BYTE, stageReadback.rgb.data());
+        bool ready = stageReadback.readAsync();
         gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        previewServer.submitStageRgb(stageReadback.rgb.data(), pw, ph);
+        if (ready) previewServer.submitStageRgb(stageReadback.rgb.data(), pw, ph);
       }
       if (previewActive && previewServer.hasPreviewClients()) {
         GLuint pTex = 0;
@@ -747,12 +846,32 @@ int main() {
           gl::glBindFramebuffer(GL_DRAW_FRAMEBUFFER, pvwReadback.fbo);
           gl::glBlitFramebuffer(0, 0, srcW, srcH, 0, 0, 480, 270, GL_COLOR_BUFFER_BIT, GL_LINEAR);
           gl::glBindFramebuffer(GL_READ_FRAMEBUFFER, pvwReadback.fbo);
-          glPixelStorei(GL_PACK_ALIGNMENT, 1);
-          glReadPixels(0, 0, 480, 270, GL_RGB, GL_UNSIGNED_BYTE, pvwReadback.rgb.data());
+          bool ready = pvwReadback.readAsync();
           gl::glBindFramebuffer(GL_FRAMEBUFFER, 0);
-          previewServer.submitPreviewRgb(pvwReadback.rgb.data(), 480, 270);
+          if (ready) previewServer.submitPreviewRgb(pvwReadback.rgb.data(), 480, 270);
         }
       }
+    }
+
+    // 5. Present uncompressed shared VRAM texture to ALL physical extended outputs (hardware VSync paced!)
+    GLuint outTex = hold ? compositor.holdTexture() : compositor.liveTexture();
+    outputs.presentAll(hiddenWin, outTex, compositor.logicalWidth(), compositor.logicalHeight(), screens, blackout || playState == "stopped");
+
+    // Pace cleanly to 60Hz deadline ONLY when no physical output is active (SwapBuffers VSync paces active outputs!)
+    if (outputs.activeCount() == 0) {
+      double elapsedFrame = glfwGetTime() - now;
+      double remainSec = (1.0 / 60.0) - elapsedFrame;
+      if (remainSec > 0.001) {
+        std::this_thread::sleep_for(std::chrono::microseconds(static_cast<int>(remainSec * 1000000.0)));
+      }
+    }
+
+    // Report exact VSync flip heartbeat to every active libmpv render context (critical for smooth 24/25/30/60fps cadence!)
+    for (auto& lp : layers) {
+      if (lp) lp->reportSwap();
+    }
+    if (previewActive && previewPlayer->hasMedia()) {
+      previewPlayer->reportSwap();
     }
 
     // 6. Emit lightweight telemetry + real WASAPI VU meter to Electron UI every 50ms
@@ -786,11 +905,6 @@ int main() {
         {"layers", jLayers}
       });
     }
-
-    // Pace cleanly around 60fps ONLY when no physical output is active (DwmFlush paces active outputs!)
-    if (outputs.activeCount() == 0) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(14));
-    }
   }
 
   // Clean shutdown
@@ -810,6 +924,9 @@ int main() {
   glfwDestroyWindow(hiddenWin);
   mpv::unloadLibrary();
   glfwTerminate();
+#ifdef _WIN32
+  timeEndPeriod(1);
+#endif
   if (stdinThread.joinable()) stdinThread.detach();
   return 0;
 }

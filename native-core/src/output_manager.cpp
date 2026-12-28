@@ -302,11 +302,9 @@ void OutputManager::presentAll(
   bool blackout
 ) {
   if (slots_.empty()) return;
-  glFinish();
-#ifdef _WIN32
-  // Lock frame flip to Windows DWM VBlank so extended screens & strobe never tear or desync
-  DwmFlush();
-#endif
+  // Flush hidden master GL context command queue before sampling shared stage texture on output window(s).
+  // VSync pacing is driven natively by glfwSwapInterval(1) (WDDM DirectFlip / CVDisplayLink) — NO DwmFlush double-block!
+  glFlush();
 
   for (auto it = slots_.begin(); it != slots_.end(); ) {
     if (!it->window || glfwWindowShouldClose(it->window)) {

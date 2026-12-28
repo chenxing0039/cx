@@ -230,6 +230,11 @@ export interface SvpApiBridge {
     platform: string;
     displays: DisplayInfo[];
     engineInfo: { version: string; backend: string; hapSupported: boolean; dxv3Supported: boolean; maxOutputs: number };
+    builtinAudio?: {
+      lrTest: { path: string; mediaUrl: string; sizeBytes?: number } | null;
+      soundcheck: { path: string; mediaUrl: string; sizeBytes?: number } | null;
+      groove?: { path: string; mediaUrl: string; sizeBytes?: number } | null;
+    };
   }>;
   importMediaFiles: () => Promise<ProbedFileResult[]>;
   importMediaFolder: () => Promise<{ folderName: string; files: ProbedFileResult[] }>;

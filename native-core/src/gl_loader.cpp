@@ -50,6 +50,8 @@ PFNGLBLENDEQUATIONSEPARATEPROC glBlendEquationSeparate = nullptr;
 PFNGLBLENDFUNCSEPARATEPROC glBlendFuncSeparate = nullptr;
 PFNGLBINDSAMPLERPROC glBindSampler = nullptr;
 PFNGLGETSTRINGIPROC glGetStringi = nullptr;
+PFNGLMAPBUFFERPROC glMapBuffer = nullptr;
+PFNGLUNMAPBUFFERPROC glUnmapBuffer = nullptr;
 
 template <typename T>
 static bool loadOne(T& fn, const char* name) {
@@ -106,6 +108,8 @@ bool loadFunctions() {
   ok &= loadOne(glBlendFuncSeparate, "glBlendFuncSeparate");
   loadOne(glBindSampler, "glBindSampler");
   loadOne(glGetStringi, "glGetStringi");
+  loadOne(glMapBuffer, "glMapBuffer");
+  loadOne(glUnmapBuffer, "glUnmapBuffer");
   return ok;
 }
 
