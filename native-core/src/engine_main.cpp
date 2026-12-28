@@ -733,14 +733,17 @@ int main() {
           refTime = s.player->currentTime();
           refSpeed = s.cell ? s.cell->speed : 1.0f;
           refId = s.player->params.id;
-          s.player->setDriftSpeedFactor(1.0);
           break;
         }
       }
       if (refTime >= 0.2) {
         bool cueOverridesLoop = (activeCueEndAction == "next" || activeCueEndAction == "jump" || activeCueEndAction == "black");
         for (auto& lp : layers) {
-          if (!lp || lp->params.id == refId) continue;
+          if (!lp) continue;
+          if (lp->params.id == refId) {
+            lp->setDriftSpeedFactor(1.0);
+            continue;
+          }
           if (!soloLayerId.empty() && lp->params.id != soloLayerId) {
             lp->setDriftSpeedFactor(1.0);
             continue;
