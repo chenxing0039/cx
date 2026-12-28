@@ -352,6 +352,7 @@ int main() {
       if (!soloLayerId.empty() && lp->params.id != soloLayerId) {
         lp->unload();
         lp->activeMediaId.clear();
+        lp->activeCueId.clear();
         continue;
       }
       std::string ck = lp->params.id + "_" + cueId;
@@ -359,6 +360,7 @@ int main() {
       if (cit == cellMap.end() || cit->second.mediaId.empty()) {
         lp->unload();
         lp->activeMediaId.clear();
+        lp->activeCueId.clear();
         continue;
       }
       const auto& cell = cit->second;
@@ -366,16 +368,19 @@ int main() {
       if (mit == mediaMap.end()) {
         lp->unload();
         lp->activeMediaId.clear();
+        lp->activeCueId.clear();
         continue;
       }
       const auto& m = mit->second;
       anyMedia = true;
+      lp->activeCueId = cueId;
       if (m.kind == MediaKind::Pattern) {
         lp->unload();
         lp->activeMediaId = m.id;
       } else if (!m.path.empty()) {
         if (forceReload || lp->activeMediaId != m.id || !lp->hasMedia()) {
           lp->activeMediaId = m.id;
+          lp->eofReported = false;
           lp->loadFile(m.path, autoPlay);
           if (cell.trimIn > 0.05) lp->seekAbsolute(cell.trimIn);
         } else {
@@ -572,11 +577,38 @@ int main() {
         if (cmd.contains("activeCueEndAction") && cmd["activeCueEndAction"].is_string()) {
           activeCueEndAction = cmd["activeCueEndAction"];
         }
-        // Hot-replace active cue media if user dropped a new media file onto an active cell while playing!
-        if (cmd.contains("activeCueId") && cmd["activeCueId"].is_string()) {
-          std::string cid = cmd["activeCueId"];
-          if (!cid.empty() && cid == activeCueId && playState != "stopped") {
-            applyCueToLayers(cid, 0.0f, playState == "playing", false);
+        // Hot-replace active cell media per layer without disturbing other layers playing independent cells!
+        if (playState != "stopped") {
+          for (auto& lp : layers) {
+            if (!lp || lp->activeCueId.empty()) continue;
+            std::string ck = lp->params.id + "_" + lp->activeCueId;
+            auto cit = cellMap.find(ck);
+            if (cit == cellMap.end() || cit->second.mediaId.empty()) {
+              lp->unload();
+              lp->activeMediaId.clear();
+              lp->activeCueId.clear();
+              continue;
+            }
+            const auto& cell = cit->second;
+            auto mit = mediaMap.find(cell.mediaId);
+            if (mit == mediaMap.end()) {
+              lp->unload();
+              lp->activeMediaId.clear();
+              lp->activeCueId.clear();
+              continue;
+            }
+            const auto& m = mit->second;
+            if (m.kind == MediaKind::Pattern) {
+              if (lp->activeMediaId != m.id) {
+                lp->unload();
+                lp->activeMediaId = m.id;
+              }
+            } else if (!m.path.empty() && (lp->activeMediaId != m.id || !lp->hasMedia())) {
+              lp->activeMediaId = m.id;
+              lp->eofReported = false;
+              lp->loadFile(m.path, playState == "playing");
+              if (cell.trimIn > 0.05) lp->seekAbsolute(cell.trimIn);
+            }
           }
         }
       } else if (op == "trigger_cue") {
@@ -585,6 +617,45 @@ int main() {
         bool autoPlay = cmd.value("autoPlay", true);
         soloLayerId = cmd.value("soloLayerId", "");
         applyCueToLayers(cid, fadeSec, autoPlay, true);
+      } else if (op == "trigger_cell") {
+        // Independent single-cell playback: ONLY stops/replaces the target layer; all other layers stay untouched!
+        std::string lid = cmd.value("layerId", "");
+        std::string cid = cmd.value("cueId", "");
+        bool autoPlay = cmd.value("autoPlay", true);
+        soloLayerId.clear();
+        for (auto& lp : layers) {
+          if (!lp || lp->params.id != lid) continue;
+          std::string ck = lp->params.id + "_" + cid;
+          auto cit = cellMap.find(ck);
+          if (cit == cellMap.end() || cit->second.mediaId.empty()) {
+            lp->unload();
+            lp->activeMediaId.clear();
+            lp->activeCueId.clear();
+            break;
+          }
+          const auto& cell = cit->second;
+          auto mit = mediaMap.find(cell.mediaId);
+          if (mit == mediaMap.end()) {
+            lp->unload();
+            lp->activeMediaId.clear();
+            lp->activeCueId.clear();
+            break;
+          }
+          const auto& m = mit->second;
+          lp->activeCueId = cid;
+          lp->eofReported = false;
+          lp->setDriftSpeedFactor(1.0);
+          if (m.kind == MediaKind::Pattern) {
+            lp->unload();
+            lp->activeMediaId = m.id;
+          } else if (!m.path.empty()) {
+            lp->activeMediaId = m.id;
+            lp->loadFile(m.path, autoPlay);
+            if (cell.trimIn > 0.05) lp->seekAbsolute(cell.trimIn);
+          }
+          playState = autoPlay ? "playing" : "paused";
+          break;
+        }
       } else if (op == "play") {
         if (playState == "stopped" && !activeCueId.empty()) {
           applyCueToLayers(activeCueId, 0.0f, true, false);
@@ -602,6 +673,7 @@ int main() {
           if (lp) {
             lp->unload();
             lp->activeMediaId.clear();
+            lp->activeCueId.clear();
           }
         }
       } else if (op == "reset") {
@@ -609,8 +681,9 @@ int main() {
         for (auto& lp : layers) {
           if (lp && lp->hasMedia()) {
             double startT = 0.0;
-            if (!activeCueId.empty()) {
-              auto cit = cellMap.find(lp->params.id + "_" + activeCueId);
+            const std::string& lcid = !lp->activeCueId.empty() ? lp->activeCueId : activeCueId;
+            if (!lcid.empty()) {
+              auto cit = cellMap.find(lp->params.id + "_" + lcid);
               if (cit != cellMap.end() && cit->second.trimIn > 0.05) startT = cit->second.trimIn;
             }
             lp->seekAbsolute(startT, false);
@@ -699,8 +772,8 @@ int main() {
       if (!lp) continue;
       const CellConfig* cell = nullptr;
       const MediaItem* media = nullptr;
-      if (!activeCueId.empty()) {
-        auto cit = cellMap.find(lp->params.id + "_" + activeCueId);
+      if (!lp->activeCueId.empty()) {
+        auto cit = cellMap.find(lp->params.id + "_" + lp->activeCueId);
         if (cit != cellMap.end() && !cit->second.mediaId.empty()) {
           cell = &cit->second;
           auto mit = mediaMap.find(cell->mediaId);
@@ -739,38 +812,40 @@ int main() {
             emitJson({
               {"type", "cell_eof"},
               {"layerId", lp->params.id},
-              {"cueId", activeCueId}
+              {"cueId", lp->activeCueId}
             });
           }
         }
       }
 
-      if (soloLayerId.empty() || lp->params.id == soloLayerId) {
+      if (!lp->activeCueId.empty() && (soloLayerId.empty() || lp->params.id == soloLayerId)) {
         renderSlots.push_back({ lp.get(), cell, media });
       }
     }
 
-    // Multi-layer drift-correction sync ONLY for actively playing, non-EOF layers when playbackSync is enabled!
-    // Never touches finished/holding layers and never wraps non-looping layers — completely eliminates end-of-video twitching!
+    // Multi-layer drift-correction sync ONLY for actively playing, non-EOF layers sharing the same Cue!
+    // Never touches finished/holding layers and never forces independently triggered single-cell layers!
     static double lastSyncCheck = 0.0;
     if (playbackSync && playState == "playing" && !hold && (now - lastSyncCheck) >= 0.25) {
       lastSyncCheck = now;
       double refTime = -1.0;
       float refSpeed = 1.0f;
       std::string refId;
+      std::string refCueId;
       for (const auto& s : renderSlots) {
         if (s.player && s.player->hasMedia() && !s.player->isPaused() && !s.player->isEofReached() && !s.player->eofReported && s.player->duration() > 1.0) {
           if (!s.player->params.isAudioOnly && !s.player->hasValidFrame()) continue;
           refTime = s.player->currentTime();
           refSpeed = s.cell ? s.cell->speed : 1.0f;
           refId = s.player->params.id;
+          refCueId = s.player->activeCueId;
           break;
         }
       }
       if (refTime >= 0.2) {
         for (auto& lp : layers) {
           if (!lp) continue;
-          if (lp->params.id == refId) {
+          if (lp->params.id == refId || lp->activeCueId != refCueId) {
             lp->setDriftSpeedFactor(1.0);
             continue;
           }
@@ -787,7 +862,7 @@ int main() {
             continue;
           }
           const CellConfig* c = nullptr;
-          auto cit = cellMap.find(lp->params.id + "_" + activeCueId);
+          auto cit = cellMap.find(lp->params.id + "_" + lp->activeCueId);
           if (cit != cellMap.end()) c = &cit->second;
           float sp = c ? c->speed : 1.0f;
           if (std::abs(sp - refSpeed) > 0.01f) {
@@ -919,6 +994,7 @@ int main() {
           {"t", lp->currentTime()},
           {"d", lp->duration()},
           {"hasMedia", lp->hasMedia()},
+          {"cueId", lp->activeCueId},
           {"codec", lp->codecName()},
           {"hw", lp->hwdecCurrent()}
         };
@@ -927,6 +1003,8 @@ int main() {
         {"type", "telemetry"},
         {"fps", fpsSmooth},
         {"playState", playState},
+        {"stageW", compositor.logicalWidth()},
+        {"stageH", compositor.logicalHeight()},
         {"outputsActive", outputs.activeCount()},
         {"ltc", ltc.formatTimecode()},
         {"ltcRunning", ltc.isRunning()},

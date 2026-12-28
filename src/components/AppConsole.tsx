@@ -45,20 +45,14 @@ import {
 } from '../engine/ltcGenerator';
 import { MidiManager } from '../engine/midiController';
 
-// Dynamic native stage coordinate bounding box (snapped to 1920x1080 blocks, min 1920x1080, max 15360x8640 — keeps FBO small for single-HD setups)
-// Ensures 3rd & 4th side-by-side screens (x=3840, x=5760, etc.) NEVER get clipped on Windows/macOS!
-function computeNativeStageSize(screens: ScreenConfig[], layers: LayerConfig[]): { stageW: number; stageH: number } {
+// Dynamic native stage coordinate bounding box computed STRICTLY from screens (NEVER from layers!).
+// Dragging/resizing any layer will NEVER change stageW/stageH or stretch other layers in the stage preview.
+function computeNativeStageSize(screens: ScreenConfig[], _layers?: LayerConfig[]): { stageW: number; stageH: number } {
   let maxX = 1920;
   let maxY = 1080;
   screens.forEach((s) => {
     maxX = Math.max(maxX, s.x + s.w);
     maxY = Math.max(maxY, s.y + s.h);
-  });
-  layers.forEach((l) => {
-    if (l.kind === 'video') {
-      maxX = Math.max(maxX, l.x + l.w);
-      maxY = Math.max(maxY, l.y + l.h);
-    }
   });
   const stageW = Math.min(15360, Math.max(1920, Math.ceil(maxX / 1920) * 1920));
   const stageH = Math.min(8640, Math.max(1080, Math.ceil(maxY / 1080) * 1080));
@@ -390,8 +384,9 @@ export const AppConsole: React.FC = () => {
   });
   const toggleAcc = (k: string) => setAcc((prev) => ({ ...prev, [k]: !prev[k] }));
 
-  // Single-cell double-click solo playback (null = full Cue playback)
+  // Single-cell double-click independent per-layer cue tracking (layerId -> cueId)
   const [soloLayerId, setSoloLayerId] = useState<string | null>(null);
+  const [layerActiveCues, setLayerActiveCues] = useState<Record<string, string>>({});
 
   // Real Undo History Stack (up to 40 snapshots, debounced so drags/sliders record 1 clean step)
   const undoStackRef = useRef<Array<{ screens: ScreenConfig[]; layers: LayerConfig[]; pages: RunShowPage[]; activePageIdx: number }>>([]);
@@ -445,15 +440,17 @@ export const AppConsole: React.FC = () => {
   const nativeTelemetryRef = useRef<{
     fps: number;
     playState: string;
+    stageW: number;
+    stageH: number;
     outputsActive: number;
     ltc: string;
     vuL: number;
     vuR: number;
     vuSignal: boolean;
-    layers: Record<string, { t: number; d: number; hasMedia: boolean; codec: string; hw: string }>;
-  }>({ fps: 60, playState: 'stopped', outputsActive: 0, ltc: '01:00:00:00', vuL: -60, vuR: -60, vuSignal: false, layers: {} });
+    layers: Record<string, { t: number; d: number; hasMedia: boolean; cueId?: string; codec: string; hw: string }>;
+  }>({ fps: 60, playState: 'stopped', stageW: 0, stageH: 0, outputsActive: 0, ltc: '01:00:00:00', vuL: -60, vuR: -60, vuSignal: false, layers: {} });
 
-  // Live DOM Refs (for 60fps canvas + in-place VU meter without React re-render lag)
+  // Live DOM Refs (for 60fps canvas + in-place VU meter & topbar countdown without React re-render lag)
   const stageCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const pvwCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const miniThumbRef = useRef<HTMLCanvasElement | null>(null);
@@ -467,6 +464,9 @@ export const AppConsole: React.FC = () => {
   const cdMeterLRef = useRef<HTMLDivElement | null>(null);
   const cdMeterRRef = useRef<HTMLDivElement | null>(null);
   const cdTrackRef = useRef<HTMLDivElement | null>(null);
+  const cdRemRef = useRef<HTMLDivElement | null>(null);
+  const cdSubRef = useRef<HTMLDivElement | null>(null);
+  const cdProgRef = useRef<HTMLDivElement | null>(null);
   const stageBadgeRef = useRef<HTMLDivElement | null>(null);
   const clipboardCellPropsRef = useRef<Partial<CellConfig> | null>(null);
   const lastSeekTsRef = useRef<number>(0);
@@ -517,13 +517,13 @@ export const AppConsole: React.FC = () => {
     screens, layers, cues, cells, allMedia, activeCueIdx, playState, hold, blackout,
     masterBrightness, masterVolume, stageMode, selectedLayerIdx, selectedScreenIdx,
     inspectorTarget, selectedCell, screenLocked, snapEnabled, preview, panels,
-    tcMode, tcFps, tcGenStart, tcTxPower, soloLayerId, playbackSync, displays, outputsActive
+    tcMode, tcFps, tcGenStart, tcTxPower, soloLayerId, layerActiveCues, cdColors, playbackSync, displays, outputsActive
   });
   stateRef.current = {
     screens, layers, cues, cells, allMedia, activeCueIdx, playState, hold, blackout,
     masterBrightness, masterVolume, stageMode, selectedLayerIdx, selectedScreenIdx,
     inspectorTarget, selectedCell, screenLocked, snapEnabled, preview, panels,
-    tcMode, tcFps, tcGenStart, tcTxPower, soloLayerId, playbackSync, displays, outputsActive
+    tcMode, tcFps, tcGenStart, tcTxPower, soloLayerId, layerActiveCues, cdColors, playbackSync, displays, outputsActive
   };
 
   // Real Undo recorder (ignores transient elapsed playback ticks; debounced 250ms)
@@ -656,12 +656,14 @@ export const AppConsole: React.FC = () => {
         nativeTelemetryRef.current = {
           fps: Number(ev.fps || 60),
           playState: String(ev.playState || 'stopped'),
+          stageW: Number(ev.stageW || 0),
+          stageH: Number(ev.stageH || 0),
           outputsActive: Number(ev.outputsActive || 0),
           ltc: String(ev.ltc || '01:00:00:00'),
           vuL: Number(ev.vuL ?? -60),
           vuR: Number(ev.vuR ?? -60),
           vuSignal: Boolean(ev.vuSignal),
-          layers: (ev.layers as Record<string, { t: number; d: number; hasMedia: boolean; codec: string; hw: string }>) || {}
+          layers: (ev.layers as Record<string, { t: number; d: number; hasMedia: boolean; cueId?: string; codec: string; hw: string }>) || {}
         };
         if (ev.ltcRunning && typeof ev.ltc === 'string') {
           setLtcDisplay(ev.ltc);
@@ -669,13 +671,14 @@ export const AppConsole: React.FC = () => {
         }
       } else if (ev.type === 'cell_eof') {
         const st = stateRef.current;
-        const curCue = st.cues[st.activeCueIdx];
-        if (!curCue || ev.cueId !== curCue.id) return;
         const lid = String(ev.layerId || '');
-        const cell = st.cells[`${lid}_${curCue.id}`];
+        const cid = String(ev.cueId || '');
+        if (!lid || !cid) return;
+        const curCueIdx = st.cues.findIndex((c) => c.id === cid);
+        const cell = st.cells[`${lid}_${cid}`];
         if (cell) {
-          if (cell.playMode === 'next_cue') {
-            triggerCue((st.activeCueIdx + 1) % st.cues.length);
+          if (cell.playMode === 'next_cue' && curCueIdx >= 0) {
+            triggerCue((curCueIdx + 1) % st.cues.length);
             return;
           }
           if (cell.playMode === 'jump_cue' && cell.jumpTargetCueId) {
@@ -683,13 +686,16 @@ export const AppConsole: React.FC = () => {
             if (tIdx >= 0) { triggerCue(tIdx); return; }
           }
           if (cell.playMode === 'jump_media' && cell.jumpTargetMediaId) {
-            const key = `${lid}_${curCue.id}`;
+            const key = `${lid}_${cid}`;
             setCells((prev) => ({ ...prev, [key]: { ...cell, mediaId: cell.jumpTargetMediaId } }));
-            window.setTimeout(() => triggerCue(st.activeCueIdx), 30);
+            const lIdx = st.layers.findIndex((l) => l.id === lid);
+            if (lIdx >= 0 && curCueIdx >= 0) {
+              window.setTimeout(() => triggerSingleCell(lIdx, curCueIdx), 30);
+            }
             return;
           }
           if (cell.playMode === 'stop_end') {
-            stopCue(st.activeCueIdx);
+            stopCue(curCueIdx >= 0 ? curCueIdx : st.activeCueIdx);
             return;
           }
         }
@@ -941,11 +947,11 @@ export const AppConsole: React.FC = () => {
     if (layer.kind === 'audio') return media.type === 'audio';
     return media.type !== 'audio';
   };
-  const isCellPlaying = (lIdx: number, cIdx: number) =>
-    playState === 'playing' &&
-    cIdx === activeCueIdx &&
-    !!getCell(lIdx, cIdx) &&
-    (!soloLayerId || layers[lIdx]?.id === soloLayerId);
+  const isCellPlaying = (lIdx: number, cIdx: number) => {
+    const l = layers[lIdx];
+    const c = cues[cIdx];
+    return !!(l && c && playState === 'playing' && layerActiveCues[l.id] === c.id && getCell(lIdx, cIdx));
+  };
 
   const getCueMediaUrls = (cIdx: number): Set<string> => {
     const urls = new Set<string>();
@@ -981,48 +987,81 @@ export const AppConsole: React.FC = () => {
     const media = st.allMedia.find((m) => m.id === cell.mediaId) || null;
     if (!media) return;
 
-    stateRef.current.soloLayerId = layer.id;
-    stateRef.current.activeCueIdx = cIdx;
-    setSoloLayerId(layer.id);
-    setActiveCueIdx(cIdx);
-    setCues((prev) => prev.map((c, i) => (i === cIdx ? { ...c, elapsed: 0 } : c)));
-    setLayers((prev) => prev.map((l) => ({ ...l, elapsed: 0 })));
+    // Independent single-cell playback:
+    // ONLY stops/replaces this layer's content and plays this cell; all other playing layers stay untouched!
+    const nextMap: Record<string, string> = st.playState === 'stopped'
+      ? { [layer.id]: targetCue.id }
+      : { ...st.layerActiveCues, [layer.id]: targetCue.id };
+
+    stateRef.current.soloLayerId = null;
+    stateRef.current.layerActiveCues = nextMap;
+    setSoloLayerId(null);
+    setLayerActiveCues(nextMap);
+    setSelectedCell({ layerIdx: lIdx, cueIdx: cIdx });
+    setSelectedLayerIdx(lIdx);
+    setInspectorTarget('cell');
+    setLayers((prev) => prev.map((l, idx) => (idx === lIdx ? { ...l, elapsed: 0 } : l)));
     transitionRef.current = null;
 
     if (nativePortRef.current > 0) {
       sendNativeSceneSync();
-      window.svpApi?.engineCmd?.({ cmd: 'trigger_cue', cueId: targetCue.id, fadeSec: 0, autoPlay: true, soloLayerId: layer.id });
+      window.svpApi?.engineCmd?.({ cmd: 'trigger_cell', layerId: layer.id, cueId: targetCue.id, autoPlay: true });
       setPlayState('playing');
       return;
     }
 
+    const activeUrls = new Set<string>();
+    st.layers.forEach((l) => {
+      const cid = nextMap[l.id];
+      if (!cid) return;
+      const cl = st.cells[`${l.id}_${cid}`];
+      const m = cl ? st.allMedia.find((x) => x.id === cl.mediaId) : null;
+      if (m?.mediaUrl) activeUrls.add(`${l.id}::${m.mediaUrl}`);
+    });
+    syncActiveMediaUrls(activeUrls, true);
     if (media.mediaUrl) {
-      const key = `${layer.id}::${media.mediaUrl}`;
-      syncActiveMediaUrls(new Set([key]), true);
-      seekMediaUrl(media.mediaUrl, 0, layer.id);
-    } else {
-      syncActiveMediaUrls(new Set(), true);
+      seekMediaUrl(media.mediaUrl, Math.max(0, cell.inPoint || 0), layer.id);
     }
     setPlayState('playing');
   };
 
   const triggerCue = (cIdx: number, fromBackup = false) => {
     if (cIdx < 0 || cIdx >= stateRef.current.cues.length) return;
-    const curActive = stateRef.current.activeCueIdx;
-    const curPlay = stateRef.current.playState;
-    const wasSolo = !!stateRef.current.soloLayerId;
+    const st = stateRef.current;
+    const curActive = st.activeCueIdx;
+    const curPlay = st.playState;
     const targetHasMedia = cueHasAnyMedia(cIdx);
-    const targetCue = stateRef.current.cues[cIdx];
+    const targetCue = st.cues[cIdx];
+    const buildCueLayerMap = (): Record<string, string> => {
+      const m: Record<string, string> = {};
+      if (targetCue && targetHasMedia) {
+        st.layers.forEach((l) => {
+          if (l.kind === 'label') return;
+          const cl = st.cells[`${l.id}_${targetCue.id}`];
+          if (cl && cl.mediaId && st.allMedia.some((x) => x.id === cl.mediaId)) {
+            m[l.id] = targetCue.id;
+          }
+        });
+      }
+      return m;
+    };
+    const isMixedSingleCell = Object.values(st.layerActiveCues).some((cid) => cid !== targetCue?.id);
+    const isFullSameCue = curActive === cIdx && !st.soloLayerId && !isMixedSingleCell && Object.keys(st.layerActiveCues).length > 0;
     setSoloLayerId(null);
 
     // PURE NATIVE C++ ENGINE PATH (libmpv + OpenGL 3.3 Shared VRAM — ZERO Chromium <video>!)
     if (nativePortRef.current > 0) {
       sendNativeSceneSync();
-      if (curActive === cIdx && !wasSolo) {
+      if (isFullSameCue) {
         if (!targetHasMedia) {
+          stateRef.current.layerActiveCues = {};
+          setLayerActiveCues({});
           window.svpApi?.engineCmd?.({ cmd: 'stop' });
           setPlayState('stopped');
         } else if (curPlay === 'stopped') {
+          const nextMap = buildCueLayerMap();
+          stateRef.current.layerActiveCues = nextMap;
+          setLayerActiveCues(nextMap);
           const fadeSec = Math.max(0, Number(targetCue?.fadeIn ?? 0.5));
           window.svpApi?.engineCmd?.({ cmd: 'trigger_cue', cueId: targetCue?.id || '', fadeSec, autoPlay: true, soloLayerId: '' });
           setPlayState('playing');
@@ -1036,10 +1075,15 @@ export const AppConsole: React.FC = () => {
         setCues((prev) => prev.map((c, i) => (i === cIdx ? { ...c, elapsed: 0 } : c)));
         setLayers((prev) => prev.map((l) => ({ ...l, elapsed: 0 })));
         if (!targetHasMedia) {
+          stateRef.current.layerActiveCues = {};
+          setLayerActiveCues({});
           window.svpApi?.engineCmd?.({ cmd: 'trigger_cue', cueId: targetCue?.id || '', fadeSec: 0, autoPlay: false, soloLayerId: '' });
           window.svpApi?.engineCmd?.({ cmd: 'stop' });
           setPlayState('stopped');
         } else {
+          const nextMap = buildCueLayerMap();
+          stateRef.current.layerActiveCues = nextMap;
+          setLayerActiveCues(nextMap);
           const fadeSec = Math.max(0, Number(targetCue?.fadeIn ?? 0.5));
           window.svpApi?.engineCmd?.({ cmd: 'trigger_cue', cueId: targetCue?.id || '', fadeSec, autoPlay: true, soloLayerId: '' });
           setPlayState('playing');
@@ -1051,10 +1095,12 @@ export const AppConsole: React.FC = () => {
       return;
     }
 
-    if (curActive === cIdx && !wasSolo) {
+    if (isFullSameCue) {
       if (!targetHasMedia) {
         pauseAllMediaPools(true);
         transitionRef.current = null;
+        stateRef.current.layerActiveCues = {};
+        setLayerActiveCues({});
         setPlayState('stopped');
       } else {
         const next = curPlay === 'playing' ? 'paused' : 'playing';
@@ -1066,6 +1112,8 @@ export const AppConsole: React.FC = () => {
         pauseAllMediaPools(true);
         transitionRef.current = null;
         setActiveCueIdx(cIdx);
+        stateRef.current.layerActiveCues = {};
+        setLayerActiveCues({});
         setLayers((prev) => prev.map((l) => ({ ...l, elapsed: 0 })));
         setPlayState('stopped');
       } else {
@@ -1090,6 +1138,9 @@ export const AppConsole: React.FC = () => {
           syncActiveMediaUrls(nextUrls, true);
           transitionRef.current = null;
         }
+        const nextMap = buildCueLayerMap();
+        stateRef.current.layerActiveCues = nextMap;
+        setLayerActiveCues(nextMap);
         setActiveCueIdx(cIdx);
         setCues((prev) => prev.map((c, i) => (i === cIdx ? { ...c, elapsed: 0 } : c)));
         setLayers((prev) => prev.map((l) => ({ ...l, elapsed: 0 })));
@@ -1103,7 +1154,11 @@ export const AppConsole: React.FC = () => {
 
   const stopCue = (cIdx: number) => {
     setSoloLayerId(null);
-    if (cIdx === activeCueIdx) {
+    const targetCueId = stateRef.current.cues[cIdx]?.id;
+    const isAnyPlayingInCue = targetCueId && Object.values(stateRef.current.layerActiveCues).includes(targetCueId);
+    if (cIdx === activeCueIdx || isAnyPlayingInCue) {
+      stateRef.current.layerActiveCues = {};
+      setLayerActiveCues({});
       setPlayState('stopped');
       transitionRef.current = null;
       if (nativePortRef.current > 0) {
@@ -1707,19 +1762,22 @@ export const AppConsole: React.FC = () => {
       if (st.playState === 'playing') patternPhaseSec += dt;
       else if (st.playState === 'stopped') patternPhaseSec = 0;
 
-      // Advance live playback clocks in-place & keep audio-only layers + crossfade URLs in sync
+      // Advance live playback clocks in-place per layer (supports independent single-cell playback!)
       const activeCue = st.cues[st.activeCueIdx];
       const activeUrls = new Set<string>();
       const inFade = !!(transitionRef.current && st.playState !== 'stopped' && (ts - transitionRef.current.startTs) < transitionRef.current.durationMs);
-      if (st.playState === 'playing' && activeCue) {
+      if (st.playState === 'playing') {
         let maxRealTime = -1;
         let maxRealDur = 0;
         let hitFallbackEof = false;
         st.layers.forEach((l) => {
           if (l.kind === 'label') return;
-          if (st.soloLayerId && l.id !== st.soloLayerId) return;
-          const cell = st.cells[`${l.id}_${activeCue.id}`];
+          const lCueId = st.layerActiveCues[l.id];
+          if (!lCueId) return;
+          const cell = st.cells[`${l.id}_${lCueId}`];
           const media = cell ? st.allMedia.find((m) => m.id === cell.mediaId) || null : null;
+          const lCue = st.cues.find((c) => c.id === lCueId);
+          const fallbackDur = Math.max(1, (media?.duration || 0) || (cell ? (cell.outPoint - cell.inPoint) : 0) || (lCue?.duration || 60));
           if (media?.mediaUrl) {
             activeUrls.add(`${l.id}::${media.mediaUrl}`);
             // If hidden via Eye icon in fallback mode, keep decoding silently in background so re-showing never restarts!
@@ -1736,10 +1794,10 @@ export const AppConsole: React.FC = () => {
                 if (cell && cell.playMode !== 'loop') hitFallbackEof = true;
               }
             } else {
-              l.elapsed = Math.min(activeCue.duration, l.elapsed + dt);
+              l.elapsed = cell?.playMode === 'loop' ? (l.elapsed + dt) % fallbackDur : Math.min(fallbackDur, l.elapsed + dt);
             }
           } else if (cell && media) {
-            l.elapsed = Math.min(activeCue.duration, l.elapsed + dt);
+            l.elapsed = cell.playMode === 'loop' ? (l.elapsed + dt) % fallbackDur : Math.min(fallbackDur, l.elapsed + dt);
           }
           if (nativePortRef.current <= 0 && l.kind === 'audio' && cell && media) {
             getMediaElement(
@@ -1767,9 +1825,10 @@ export const AppConsole: React.FC = () => {
           }
           syncActiveMediaUrls(activeUrls, !inFade);
           if (st.playbackSync) syncMultiLayerPlayback(Array.from(activeUrls));
-          if (hitFallbackEof) {
+          if (hitFallbackEof && activeCue) {
             for (const l of st.layers) {
-              const cell = st.cells[`${l.id}_${activeCue.id}`];
+              const lCueId = st.layerActiveCues[l.id] || activeCue.id;
+              const cell = st.cells[`${l.id}_${lCueId}`];
               if (!cell) continue;
               if (cell.playMode === 'next_cue') { triggerCue((st.activeCueIdx + 1) % st.cues.length); break; }
               if (cell.playMode === 'jump_cue' && cell.jumpTargetCueId) {
@@ -1780,14 +1839,12 @@ export const AppConsole: React.FC = () => {
             }
           }
         }
-        if (maxRealDur > 0) activeCue.duration = Math.round(maxRealDur);
-        if (maxRealTime >= 0) {
-          activeCue.elapsed = maxRealTime;
-        } else {
-          activeCue.elapsed += dt;
-          if (activeCue.elapsed >= activeCue.duration) {
-            activeCue.elapsed = 0;
-            st.layers.forEach((l) => { l.elapsed = 0; });
+        if (activeCue) {
+          if (maxRealDur > 0) activeCue.duration = Math.round(maxRealDur);
+          if (maxRealTime >= 0) {
+            activeCue.elapsed = maxRealTime;
+          } else {
+            activeCue.elapsed = (activeCue.elapsed + dt) % Math.max(1, activeCue.duration);
           }
         }
       } else if (nativePortRef.current <= 0) {
@@ -1816,8 +1873,10 @@ export const AppConsole: React.FC = () => {
           ctx.restore();
 
           if (nativePortRef.current > 0) {
-            // PURE NATIVE C++ GPU PREVIEW STREAM (Dynamic multi-screen stage space up to 15360x8640!)
-            const { stageW, stageH } = computeNativeStageSize(st.screens, st.layers);
+            // PURE NATIVE C++ GPU PREVIEW STREAM — locked 1:1 to C++ compositor's exact logical stageW/stageH!
+            const fallbackSz = computeNativeStageSize(st.screens);
+            const stageW = nativeTelemetryRef.current.stageW || fallbackSz.stageW;
+            const stageH = nativeTelemetryRef.current.stageH || fallbackSz.stageH;
             const img = nativeStageImgRef.current;
             if (img && img.naturalWidth > 0) {
               ctx.imageSmoothingEnabled = true;
@@ -2113,37 +2172,57 @@ export const AppConsole: React.FC = () => {
           setLamp(vuClRRef.current, false, '#ef4444', '#3d1a1a');
         }
 
-        // Draw live full-frame preview of the focused cell (or topmost playing layer) into top countdown miniThumbRef!
+        // Helper: resolve countdown focus target (ALWAYS prioritizes clicked selectedCell with media, else first playing layer)
+        let fLayer: LayerConfig | null = null;
+        let fCue: CueConfig | null = null;
+        let fCell: CellConfig | null = null;
+        let fMedia: MediaItem | null = null;
+        {
+          const sl = st.layers[st.selectedCell.layerIdx];
+          const scue = st.cues[st.selectedCell.cueIdx];
+          if (sl && scue && sl.kind !== 'label') {
+            const sc = st.cells[`${sl.id}_${scue.id}`];
+            const sm = sc ? st.allMedia.find((m) => m.id === sc.mediaId) || null : null;
+            if (sc && sm) { fLayer = sl; fCue = scue; fCell = sc; fMedia = sm; }
+          }
+          if (!fMedia && st.playState !== 'stopped') {
+            for (let i = 0; i < st.layers.length; i++) {
+              const l = st.layers[i];
+              if (l.kind === 'label') continue;
+              const lcid = st.layerActiveCues[l.id];
+              if (!lcid) continue;
+              const c = st.cells[`${l.id}_${lcid}`];
+              const m = c ? st.allMedia.find((x) => x.id === c.mediaId) || null : null;
+              const cq = st.cues.find((x) => x.id === lcid) || null;
+              if (c && m && cq) { fLayer = l; fCue = cq; fCell = c; fMedia = m; break; }
+            }
+          }
+          if (!fMedia && activeCue) {
+            for (let i = 0; i < st.layers.length; i++) {
+              const l = st.layers[i];
+              if (l.kind === 'label') continue;
+              const c = st.cells[`${l.id}_${activeCue.id}`];
+              const m = c ? st.allMedia.find((x) => x.id === c.mediaId) || null : null;
+              if (c && m) { fLayer = l; fCue = activeCue; fCell = c; fMedia = m; break; }
+            }
+          }
+        }
+
+        const isFocusLive = !!(fLayer && fCue && st.playState !== 'stopped' && st.layerActiveCues[fLayer.id] === fCue.id);
+
+        // Draw live full-frame preview of the focused cell into top countdown miniThumbRef!
         const mc = miniThumbRef.current;
         if (mc) {
           const mctx = mc.getContext('2d');
           if (mctx) {
             mctx.clearRect(0, 0, mc.width, mc.height);
-            if (st.playState !== 'stopped' && activeCue) {
-              let fLayer: LayerConfig | null = null;
-              let fCell: CellConfig | null = null;
-              let fMedia: MediaItem | null = null;
-              if (st.inspectorTarget === 'cell' && st.selectedCell.cueIdx === st.activeCueIdx) {
-                const sl = st.layers[st.selectedCell.layerIdx];
-                if (sl && sl.kind === 'video') {
-                  const sc = st.cells[`${sl.id}_${activeCue.id}`];
-                  const sm = sc ? st.allMedia.find((m) => m.id === sc.mediaId) || null : null;
-                  if (sc && sm) { fLayer = sl; fCell = sc; fMedia = sm; }
-                }
-              }
-              if (!fMedia) {
-                for (let i = 0; i < st.layers.length; i++) {
-                  const l = st.layers[i];
-                  if (l.kind !== 'video') continue;
-                  const c = st.cells[`${l.id}_${activeCue.id}`];
-                  const m = c ? st.allMedia.find((x) => x.id === c.mediaId) || null : null;
-                  if (c && m) { fLayer = l; fCell = c; fMedia = m; break; }
-                }
-              }
+            if (isFocusLive && fLayer && fCell && fMedia && fLayer.kind === 'video') {
               if (nativePortRef.current > 0 && nativeStageImgRef.current && nativeStageImgRef.current.naturalWidth > 0) {
                 const img = nativeStageImgRef.current;
-                const { stageW: swMax, stageH: shMax } = computeNativeStageSize(st.screens, st.layers);
-                if (fLayer && fLayer.w > 0 && fLayer.h > 0) {
+                const fallbackSz = computeNativeStageSize(st.screens);
+                const swMax = nativeTelemetryRef.current.stageW || fallbackSz.stageW;
+                const shMax = nativeTelemetryRef.current.stageH || fallbackSz.stageH;
+                if (fLayer.w > 0 && fLayer.h > 0) {
                   const sx = Math.max(0, Math.min(img.naturalWidth - 1, (fLayer.x / swMax) * img.naturalWidth));
                   const sy = Math.max(0, Math.min(img.naturalHeight - 1, (fLayer.y / shMax) * img.naturalHeight));
                   const sw = Math.max(1, Math.min(img.naturalWidth - sx, (fLayer.w / swMax) * img.naturalWidth));
@@ -2152,7 +2231,7 @@ export const AppConsole: React.FC = () => {
                 } else {
                   mctx.drawImage(img, 0, 0, mc.width, mc.height);
                 }
-              } else if (fLayer && fCell && fMedia) {
+              } else {
                 renderLayerContent(mctx, fLayer, fCell, fMedia, mc.width, mc.height, {
                   playing: st.playState === 'playing',
                   hold: false,
@@ -2187,36 +2266,115 @@ export const AppConsole: React.FC = () => {
         }
       }
 
-      // 4) In-place DOM updates every 250ms (ZERO unnecessary React state re-renders during multi-layer playback!)
+      // 4) In-place DOM updates every 100ms (Live Topbar Countdown + RunShow Cell Timers — ZERO React re-render lag!)
       uiAccum += dt;
-      if (uiAccum >= 0.25) {
+      if (uiAccum >= 0.1) {
         uiAccum = 0;
-        extSec += 0.25; fCnt = (fCnt + 6) % 25;
+        extSec += 0.1; fCnt = (fCnt + 3) % 25;
         if (st.panels.preview && st.preview.mode !== 'idle') {
           setPvwTimeDisplay(fmtMS(previewElapsedRef.current));
         }
         if (ltcGenRef.current?.isRunning()) setLtcDisplay(ltcGenRef.current.getTimecodeString());
-        if (activeCue) {
-          st.layers.forEach((layer, lIdx) => {
-            const cell = st.cells[`${layer.id}_${activeCue.id}`];
-            if (!cell) return;
-            const isAct = st.playState !== 'stopped' && (!st.soloLayerId || layer.id === st.soloLayerId);
-            const nInfo = nativePortRef.current > 0 ? nativeTelemetryRef.current.layers[layer.id] : null;
-            const media = st.allMedia.find((m) => m.id === cell.mediaId);
-            const cellDur = (nInfo?.hasMedia && nInfo.d > 0)
-              ? nInfo.d
-              : ((media && media.duration > 0) ? media.duration : Math.max(1, (cell.outPoint - cell.inPoint) || activeCue.duration));
-            const rem = Math.max(0, cellDur - layer.elapsed);
-            const pct = isAct && cellDur > 0 ? Math.min(100, (layer.elapsed / cellDur) * 100) : 0;
-            const tEl = document.getElementById(`cell_t_${lIdx}_${st.activeCueIdx}`);
-            const bEl = document.getElementById(`cell_b_${lIdx}_${st.activeCueIdx}`);
-            if (tEl) tEl.textContent = isAct ? `${fmtMS(layer.elapsed)} / -${fmtMS(rem)}` : fmtMS(cell.outPoint - cell.inPoint);
-            if (bEl) {
-              bEl.style.width = `${pct}%`;
-              bEl.style.background = isAct && endingAlert ? (rem <= 5 ? '#ef4444' : rem <= 10 ? '#f59e0b' : 'var(--accent)') : 'var(--accent)';
+
+        // 4a) Update Topbar Standalone Countdown Card directly in DOM (always ticks smoothly on EVERY tab!)
+        {
+          let fLayer: LayerConfig | null = null;
+          let fCue: CueConfig | null = null;
+          let fCell: CellConfig | null = null;
+          let fMedia: MediaItem | null = null;
+          const sl = st.layers[st.selectedCell.layerIdx];
+          const scue = st.cues[st.selectedCell.cueIdx];
+          if (sl && scue && sl.kind !== 'label') {
+            const sc = st.cells[`${sl.id}_${scue.id}`];
+            const sm = sc ? st.allMedia.find((m) => m.id === sc.mediaId) || null : null;
+            if (sc && sm) { fLayer = sl; fCue = scue; fCell = sc; fMedia = sm; }
+          }
+          if (!fMedia && st.playState !== 'stopped') {
+            for (let i = 0; i < st.layers.length; i++) {
+              const l = st.layers[i];
+              if (l.kind === 'label') continue;
+              const lcid = st.layerActiveCues[l.id];
+              if (!lcid) continue;
+              const c = st.cells[`${l.id}_${lcid}`];
+              const m = c ? st.allMedia.find((x) => x.id === c.mediaId) || null : null;
+              const cq = st.cues.find((x) => x.id === lcid) || null;
+              if (c && m && cq) { fLayer = l; fCue = cq; fCell = c; fMedia = m; break; }
             }
-          });
+          }
+          if (!fMedia && activeCue) {
+            for (let i = 0; i < st.layers.length; i++) {
+              const l = st.layers[i];
+              if (l.kind === 'label') continue;
+              const c = st.cells[`${l.id}_${activeCue.id}`];
+              const m = c ? st.allMedia.find((x) => x.id === c.mediaId) || null : null;
+              if (c && m) { fLayer = l; fCue = activeCue; fCell = c; fMedia = m; break; }
+            }
+          }
+          const isFocusLive = !!(fLayer && fCue && st.playState !== 'stopped' && st.layerActiveCues[fLayer.id] === fCue.id);
+          const nInfo = fLayer && nativePortRef.current > 0 ? nativeTelemetryRef.current.layers[fLayer.id] : null;
+          const useNativeT = isFocusLive && nInfo?.hasMedia && (!nInfo.cueId || nInfo.cueId === fCue?.id);
+          const rawElapsed = !isFocusLive ? 0 : (useNativeT ? nInfo!.t : (fLayer?.elapsed ?? 0));
+          const rawDur = (useNativeT && nInfo!.d > 0) ? nInfo!.d : (fMedia?.duration || fCue?.duration || 0);
+          const trimIn = Math.max(0, fCell?.inPoint || 0);
+          const trimOut = (fCell?.outPoint && fCell.outPoint > trimIn + 0.1 && (rawDur <= 0 || fCell.outPoint < rawDur)) ? fCell.outPoint : rawDur;
+          const focusDur = Math.max(0, trimOut - trimIn);
+          const focusElapsed = !isFocusLive ? 0 : Math.max(0, Math.min(focusDur, rawElapsed - trimIn));
+          const focusRem = Math.max(0, focusDur - focusElapsed);
+          const focusPct = !isFocusLive || focusDur <= 0 ? 0 : Math.min(100, Math.max(0, (focusElapsed / focusDur) * 100));
+          const fmtClock = (sec: number) => (sec >= 3600 ? fmtHMS(sec) : fmtMS(sec));
+
+          if (cdRemRef.current) {
+            cdRemRef.current.textContent = isFocusLive ? `-${fmtClock(focusRem)}` : fmtClock(focusRem);
+            cdRemRef.current.style.color = !isFocusLive
+              ? '#6e7482'
+              : focusRem <= 5
+                ? st.cdColors.urgent
+                : focusRem <= 10
+                  ? st.cdColors.warn
+                  : st.cdColors.normal;
+          }
+          if (cdSubRef.current) {
+            cdSubRef.current.textContent = `${fmtClock(focusElapsed)} / ${fmtClock(focusDur)}`;
+          }
+          if (cdProgRef.current) {
+            cdProgRef.current.style.width = `${focusPct}%`;
+            cdProgRef.current.style.background = focusRem <= 5 && isFocusLive
+              ? '#ef4444'
+              : focusRem <= 10 && isFocusLive
+                ? '#f59e0b'
+                : 'linear-gradient(90deg, #3898ec 0%, #22c55e 100%)';
+          }
         }
+
+        // 4b) Update every playing layer's RunShow cell timer & progress bar independently
+        st.layers.forEach((layer, lIdx) => {
+          if (layer.kind === 'label') return;
+          const lCueId = st.layerActiveCues[layer.id];
+          if (!lCueId) return;
+          const cIdx = st.cues.findIndex((c) => c.id === lCueId);
+          if (cIdx < 0) return;
+          const cell = st.cells[`${layer.id}_${lCueId}`];
+          if (!cell) return;
+          const isAct = st.playState !== 'stopped';
+          const nInfo = nativePortRef.current > 0 ? nativeTelemetryRef.current.layers[layer.id] : null;
+          const media = st.allMedia.find((m) => m.id === cell.mediaId);
+          const rawDur = (nInfo?.hasMedia && nInfo.d > 0)
+            ? nInfo.d
+            : ((media && media.duration > 0) ? media.duration : Math.max(1, (cell.outPoint - cell.inPoint) || st.cues[cIdx].duration));
+          const trimIn = Math.max(0, cell.inPoint || 0);
+          const trimOut = (cell.outPoint && cell.outPoint > trimIn + 0.1 && (rawDur <= 0 || cell.outPoint < rawDur)) ? cell.outPoint : rawDur;
+          const cellDur = Math.max(0.1, trimOut - trimIn);
+          const effElapsed = Math.max(0, Math.min(cellDur, layer.elapsed - trimIn));
+          const rem = Math.max(0, cellDur - effElapsed);
+          const pct = isAct && cellDur > 0 ? Math.min(100, (effElapsed / cellDur) * 100) : 0;
+          const tEl = document.getElementById(`cell_t_${lIdx}_${cIdx}`);
+          const bEl = document.getElementById(`cell_b_${lIdx}_${cIdx}`);
+          if (tEl) tEl.textContent = isAct ? `${fmtMS(effElapsed)} / -${fmtMS(rem)}` : fmtMS(cellDur);
+          if (bEl) {
+            bEl.style.width = `${pct}%`;
+            bEl.style.background = isAct && endingAlert ? (rem <= 5 ? '#ef4444' : rem <= 10 ? '#f59e0b' : 'var(--accent)') : 'var(--accent)';
+          }
+        });
       }
 
       rafId = requestAnimationFrame(loop);
@@ -2888,54 +3046,58 @@ export const AppConsole: React.FC = () => {
             const ultraCompact = showTimecodeBar && tw < 500;
 
             let focusLayer: LayerConfig | null = null;
+            let focusCue: CueConfig | null = null;
             let focusMedia: MediaItem | null = null;
             let focusCell: CellConfig | null = null;
-            if (activeCue) {
-              if (soloLayerId) {
-                const sIdx = layers.findIndex((x) => x.id === soloLayerId);
-                if (sIdx >= 0) {
-                  const sc = getCell(sIdx, activeCueIdx);
-                  const sm = sc ? findMedia(sc.mediaId) : null;
-                  if (sm) { focusLayer = layers[sIdx]; focusMedia = sm; focusCell = sc; }
-                }
-              }
-              if (!focusMedia && inspectorTarget === 'cell' && selectedCell.cueIdx === activeCueIdx) {
-                const scell = getCell(selectedCell.layerIdx, activeCueIdx);
+            {
+              // PRIORITY 1: Always follow whichever media cell the user clicked!
+              const sl = layers[selectedCell.layerIdx];
+              const scue = cues[selectedCell.cueIdx];
+              if (sl && scue && sl.kind !== 'label') {
+                const scell = cells[`${sl.id}_${scue.id}`];
                 const sm = scell ? findMedia(scell.mediaId) : null;
-                if (sm && layers[selectedCell.layerIdx]) {
-                  focusLayer = layers[selectedCell.layerIdx];
+                if (sm && scell) {
+                  focusLayer = sl;
+                  focusCue = scue;
                   focusMedia = sm;
                   focusCell = scell;
                 }
               }
-              if (!focusMedia) {
+              // PRIORITY 2: If clicked cell is empty, fall back to the first currently playing layer
+              if (!focusMedia && playState !== 'stopped') {
                 for (let i = 0; i < layers.length; i++) {
                   const l = layers[i];
-                  if (l.kind !== 'video') continue;
-                  const c = getCell(i, activeCueIdx);
+                  if (l.kind === 'label') continue;
+                  const lcid = layerActiveCues[l.id];
+                  if (!lcid) continue;
+                  const c = cells[`${l.id}_${lcid}`];
                   const m = c ? findMedia(c.mediaId) : null;
-                  if (m) { focusLayer = l; focusMedia = m; focusCell = c; break; }
+                  const cq = cues.find((x) => x.id === lcid) || null;
+                  if (m && c && cq) { focusLayer = l; focusCue = cq; focusMedia = m; focusCell = c; break; }
                 }
               }
-              if (!focusMedia) {
+              // PRIORITY 3: Fall back to first media in activeCue
+              if (!focusMedia && activeCue) {
                 for (let i = 0; i < layers.length; i++) {
                   const l = layers[i];
-                  if (l.kind !== 'audio') continue;
+                  if (l.kind === 'label') continue;
                   const c = getCell(i, activeCueIdx);
                   const m = c ? findMedia(c.mediaId) : null;
-                  if (m) { focusLayer = l; focusMedia = m; focusCell = c; break; }
+                  if (m && c) { focusLayer = l; focusCue = activeCue; focusMedia = m; focusCell = c; break; }
                 }
               }
             }
+            const isFocusLive = !!(focusLayer && focusCue && playState !== 'stopped' && layerActiveCues[focusLayer.id] === focusCue.id);
             const nInfo = focusLayer && nativePort > 0 ? nativeTelemetryRef.current.layers[focusLayer.id] : null;
-            const rawElapsed = playState === 'stopped' ? 0 : (nInfo?.hasMedia ? nInfo.t : (focusLayer?.elapsed ?? activeCue?.elapsed ?? 0));
-            const rawDur = (nInfo?.hasMedia && nInfo.d > 0) ? nInfo.d : (focusMedia?.duration || activeCue?.duration || 0);
+            const useNativeT = isFocusLive && nInfo?.hasMedia && (!nInfo.cueId || nInfo.cueId === focusCue?.id);
+            const rawElapsed = !isFocusLive ? 0 : (useNativeT ? nInfo!.t : (focusLayer?.elapsed ?? 0));
+            const rawDur = (useNativeT && nInfo!.d > 0) ? nInfo!.d : (focusMedia?.duration || focusCue?.duration || 0);
             const trimIn = Math.max(0, focusCell?.inPoint || 0);
             const trimOut = (focusCell?.outPoint && focusCell.outPoint > trimIn + 0.1 && (rawDur <= 0 || focusCell.outPoint < rawDur)) ? focusCell.outPoint : rawDur;
             const focusDur = Math.max(0, trimOut - trimIn);
-            const focusElapsed = playState === 'stopped' ? 0 : Math.max(0, Math.min(focusDur, rawElapsed - trimIn));
+            const focusElapsed = !isFocusLive ? 0 : Math.max(0, Math.min(focusDur, rawElapsed - trimIn));
             const focusRem = Math.max(0, focusDur - focusElapsed);
-            const focusPct = playState === 'stopped' || focusDur <= 0 ? 0 : Math.min(100, Math.max(0, (focusElapsed / focusDur) * 100));
+            const focusPct = !isFocusLive || focusDur <= 0 ? 0 : Math.min(100, Math.max(0, (focusElapsed / focusDur) * 100));
             const fmtClock = (sec: number) => (sec >= 3600 ? fmtHMS(sec) : fmtMS(sec));
 
             return (
@@ -2954,7 +3116,7 @@ export const AppConsole: React.FC = () => {
                       style={{ borderColor: '#3d4558' }}>
                       {focusMedia?.type === 'audio' ? (
                         <span className="mono text-[10px] font-bold text-amber-300">{focusMedia.id === 'ta1' ? 'L / R' : '♪ AUDIO'}</span>
-                      ) : focusMedia?.thumbUrl && playState === 'stopped' ? (
+                      ) : focusMedia?.thumbUrl && !isFocusLive ? (
                         <img src={focusMedia.thumbUrl} alt="" className="w-full h-full object-cover" />
                       ) : (
                         <canvas ref={miniThumbRef} width={72} height={42} className="w-full h-full block" />
@@ -2967,7 +3129,7 @@ export const AppConsole: React.FC = () => {
                       {focusMedia ? focusMedia.name : (playState === 'stopped' ? '未播放' : (activeCue?.name || activeCue?.title || '未播放'))}
                     </div>
                     <div className="text-[10.5px] mono leading-tight truncate mt-0.5" style={{ color: '#94a3b8' }}>
-                      {focusLayer ? `${activeCue?.title || ''} · ${focusLayer.name}` : (activeCue?.title || 'Cue 01')}
+                      {focusLayer && focusCue ? `${focusCue.title} · ${focusLayer.name}` : (activeCue?.title || 'Cue 01')}
                     </div>
                   </div>
 
@@ -2975,11 +3137,12 @@ export const AppConsole: React.FC = () => {
 
                   <div className="flex flex-col justify-center items-end shrink-0">
                     <div
+                      ref={cdRemRef}
                       className={`mono ${compact ? 'text-[19px]' : showTimecodeBar ? 'text-[24px]' : isMac ? 'text-[25px]' : 'text-[29px]'} font-extrabold leading-none tracking-tight`}
-                      style={{ color: playState === 'stopped' ? '#6e7482' : focusRem <= 5 ? cdColors.urgent : focusRem <= 10 ? cdColors.warn : cdColors.normal }}>
-                      {playState === 'stopped' ? fmtClock(focusRem) : `-${fmtClock(focusRem)}`}
+                      style={{ color: !isFocusLive ? '#6e7482' : focusRem <= 5 ? cdColors.urgent : focusRem <= 10 ? cdColors.warn : cdColors.normal }}>
+                      {isFocusLive ? `-${fmtClock(focusRem)}` : fmtClock(focusRem)}
                     </div>
-                    <div className="mono text-[10.5px] leading-none mt-1" style={{ color: '#94a3b8' }}>
+                    <div ref={cdSubRef} className="mono text-[10.5px] leading-none mt-1" style={{ color: '#94a3b8' }}>
                       {fmtClock(focusElapsed)} / {fmtClock(focusDur)}
                     </div>
                   </div>
@@ -3004,12 +3167,13 @@ export const AppConsole: React.FC = () => {
                   {/* Bottom 3.5px Live Progress Strip */}
                   <div className="absolute left-0 right-0 bottom-0 h-[3.5px]" style={{ background: 'rgba(255,255,255,0.06)' }}>
                     <div
-                      className="h-full transition-[width] duration-150"
+                      ref={cdProgRef}
+                      className="h-full transition-[width] duration-100"
                       style={{
                         width: `${focusPct}%`,
-                        background: focusRem <= 5 && playState !== 'stopped'
+                        background: focusRem <= 5 && isFocusLive
                           ? '#ef4444'
-                          : focusRem <= 10 && playState !== 'stopped'
+                          : focusRem <= 10 && isFocusLive
                             ? '#f59e0b'
                             : 'linear-gradient(90deg, #3898ec 0%, #22c55e 100%)'
                       }}
@@ -3672,12 +3836,12 @@ export const AppConsole: React.FC = () => {
               }} className="px-2 py-0.5 text-[11px] hover:text-white shrink-0" style={{ color: 'var(--text-muted)' }}>+ 页面</button>
             </div>
 
-            <div className="flex-1 overflow-auto p-2" style={{ background: 'var(--runshow-bg)' }}>
+            <div className="flex-1 overflow-auto pt-1.5 pr-2 pb-2 pl-0" style={{ background: 'var(--runshow-bg)' }}>
               <div className="w-max">
-                <table className="border-separate border-spacing-1.5">
+                <table className="border-separate border-spacing-1.5 -ml-1.5">
                   <thead>
                     <tr>
-                      <th className="w-[122px] min-w-[122px] max-w-[122px] border rounded p-2 text-left align-top ma3-sticky-col" style={{ background: 'var(--runshow-sticky)', borderColor: 'var(--runshow-cell-border)' }}>
+                      <th className="w-[122px] min-w-[122px] max-w-[122px] border border-l-0 rounded p-2 text-left align-top ma3-sticky-col" style={{ background: 'var(--runshow-sticky)', borderColor: 'var(--runshow-cell-border)' }}>
                         <div className="text-[11.5px] font-bold" style={{ color: 'var(--text-secondary)' }}>Layer / Cue</div>
                         <div className="flex items-center gap-1 mt-2">
                           <button onClick={() => triggerCue(activeCueIdx)} className="cue-act-btn flex-1 text-sky-400">{playState === 'playing' ? '⏸' : '▶'}</button>
@@ -3686,9 +3850,10 @@ export const AppConsole: React.FC = () => {
                         </div>
                       </th>
                       {cues.map((cue, cIdx) => {
-                        const isAct = cIdx === activeCueIdx;
+                        const isCueHasLive = playState !== 'stopped' && Object.values(layerActiveCues).includes(cue.id);
+                        const isAct = cIdx === activeCueIdx || isCueHasLive;
                         const isSel = inspectorTarget === 'cue' && selectedCueIdx === cIdx;
-                        const isLive = isAct && playState === 'playing';
+                        const isLive = isCueHasLive && playState === 'playing';
                         const isPvwCue = preview.mode === 'cue' && preview.cueIdx === cIdx;
                         return (
                           <th key={cue.id}
@@ -3778,7 +3943,7 @@ export const AppConsole: React.FC = () => {
                                   setInspectorTarget('layer');
                                 }
                               }}
-                              className={`w-[122px] min-w-[122px] max-w-[122px] border rounded px-2 py-2 cursor-pointer ma3-sticky-col ${isLabel ? 'h-[48px]' : 'h-[64px]'}`}
+                              className={`w-[122px] min-w-[122px] max-w-[122px] border border-l-0 rounded px-2 py-2 cursor-pointer ma3-sticky-col ${isLabel ? 'h-[48px]' : 'h-[64px]'}`}
                               style={{
                                 background: isSelL
                                   ? 'linear-gradient(90deg, rgba(56,152,236,0.22), var(--runshow-sticky) 85%)'
@@ -3867,7 +4032,7 @@ export const AppConsole: React.FC = () => {
 
                               const media = cell ? findMedia(cell.mediaId) : null;
                               const isSelC = inspectorTarget === 'cell' && selectedCell.layerIdx === lIdx && selectedCell.cueIdx === cIdx;
-                              const isActC = cIdx === activeCueIdx && !!media && playState !== 'stopped' && (!soloLayerId || l.id === soloLayerId);
+                              const isActC = !!media && playState !== 'stopped' && layerActiveCues[l.id] === cue.id;
                               const isPvwCell = preview.mode === 'media' && preview.layerIdx === lIdx && preview.cueIdx === cIdx;
                               return (
                                 <td key={cue.id}

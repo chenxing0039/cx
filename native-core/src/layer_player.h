@@ -106,8 +106,9 @@ public:
   const std::string& codecName() const { return codecName_; }
   const std::string& hwdecCurrent() const { return hwdecCurrent_; }
 
-  // Currently loaded media ID (for Cue switching & Pattern rendering)
+  // Currently loaded media & cue ID (supports per-layer independent single-cell playback)
   std::string activeMediaId;
+  std::string activeCueId;
   bool eofReported = false;
 
   LayerParams params;

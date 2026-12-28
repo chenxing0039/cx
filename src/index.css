@@ -237,7 +237,9 @@ input[type="range"].pro-slider::-webkit-slider-thumb {
   position: sticky;
   left: 0;
   z-index: 20;
-  box-shadow: 8px 0 16px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  border-top-left-radius: 0 !important;
+  border-bottom-left-radius: 0 !important;
+  box-shadow: -8px 0 0 0 var(--runshow-bg), 0 -4px 0 0 var(--runshow-bg), 0 4px 0 0 var(--runshow-bg), 8px 0 16px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.1);
 }
 
 .splitter-v { width: 6px; cursor: col-resize; flex-shrink: 0; position: relative; background: transparent; }
