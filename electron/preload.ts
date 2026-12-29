@@ -63,7 +63,8 @@ const svpApi = {
     ipcRenderer.on('svp:menu-action', listener);
     return () => ipcRenderer.removeListener('svp:menu-action', listener);
   },
-  openStarMap: () => ipcRenderer.invoke('starmap:launch-external'),
+  setBridgeEnabled: (enabled: boolean) => ipcRenderer.invoke('svp:bridge-set-enabled', enabled),
+  getBridgeStatus: () => ipcRenderer.invoke('svp:bridge-get-status'),
   syncBridgeLayout: (layout: unknown) => ipcRenderer.send('svp:bridge-sync-layout', layout),
   onBridgeImportMedia: (cb: (item: { name: string; filePath: string }) => void) => {
     const listener = (_e: Electron.IpcRendererEvent, data: { name: string; filePath: string }) => cb(data);

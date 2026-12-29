@@ -38,6 +38,7 @@ nsis:
   installerIcon: assets/icon.ico
   uninstallerIcon: assets/icon.ico
   installerHeaderIcon: assets/icon.ico
+  include: build/installer.nsh
 mac:
   icon: assets/icon.png
   category: public.app-category.video

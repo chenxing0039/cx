@@ -500,6 +500,7 @@ export const AppConsole: React.FC = () => {
 
   // Pure Native C++ Engine (svp-engine.exe + libmpv + OpenGL 3.3 Shared VRAM)
   const [nativePort, setNativePort] = useState<number>(0);
+  const [bridgeEnabled, setBridgeEnabled] = useState<boolean>(true);
   const [stagePreviewQuality, setStagePreviewQuality] = useState<'full' | 'half' | 'quarter'>(() => {
     try {
       const saved = localStorage.getItem('svp_stage_preview_quality');
@@ -2968,7 +2969,7 @@ export const AppConsole: React.FC = () => {
         { text: tr(lang, 'out.cap_screen'), fn: handleExportScreenScreenshot },
         { text: tr(lang, 'out.cap_stage'), fn: handleExportStageScreenshot },
         { divider: true },
-        { text: 'SVP StarMap Studio 对位图…', fn: () => { window.svpApi?.openStarMap?.(); } }
+        { text: 'StarMap 本地桥接 (127.0.0.1:19420)', checked: bridgeEnabled, fn: () => handleToggleBridge() }
       ]
     },
     {
@@ -3051,17 +3052,18 @@ export const AppConsole: React.FC = () => {
       case 'out.disable': handleToggleOutputs(false); break;
       case 'out.cap_screen': handleExportScreenScreenshot(); break;
       case 'out.cap_stage': handleExportStageScreenshot(); break;
-      case 'out.starmap': handleLaunchStarMap(); break;
+      case 'out.bridge_toggle': handleToggleBridge(); break;
       case 'help.prefs': setPrefTab('general'); setModal('prefs'); break;
       case 'help.about': showToastMsg('Stage Visual Player 3.0 · Native C++ Engine · Chen Xing'); break;
     }
   };
 
-  const handleLaunchStarMap = async () => {
-    const res = await window.svpApi?.openStarMap?.();
-    if (res && res.notFound) {
-      showToastMsg('未检测到本机安装的 SVP StarMap Studio 独立版');
-    }
+  const handleToggleBridge = async () => {
+    const next = !bridgeEnabled;
+    const res = await window.svpApi?.setBridgeEnabled?.(next);
+    const active = res ? res.enabled : next;
+    setBridgeEnabled(active);
+    showToastMsg(active ? 'StarMap 本地桥接已开启 (127.0.0.1:19420)' : 'StarMap 本地桥接已关闭');
   };
 
   useEffect(() => {
@@ -3295,11 +3297,14 @@ export const AppConsole: React.FC = () => {
             <span className="text-[14px] font-bold tracking-wide whitespace-nowrap" style={{ color: '#f8fafc' }}>Stage Visual Player</span>
             <span className="mono text-[10px] font-bold px-1.5 py-0.5 rounded border" style={{ background: 'rgba(56,152,236,0.16)', borderColor: 'rgba(56,152,236,0.32)', color: '#7dd3fc' }}>3.0</span>
             <button
-              onClick={handleLaunchStarMap}
-              title="启动独立版 SVP StarMap Studio 对位图工作室"
-              className="app-no-drag ml-1 px-2 py-0.5 rounded text-[11px] font-semibold border transition-colors hover:brightness-110 whitespace-nowrap"
-              style={{ background: 'rgba(59,130,246,0.18)', borderColor: 'rgba(59,130,246,0.42)', color: '#93c5fd' }}>
-              ✦ StarMap 对位
+              onClick={handleToggleBridge}
+              title="StarMap 本地桥接 (127.0.0.1:19420) — 点击开启/关闭，供独立版 SVP StarMap Studio 读取布局与回传对位图"
+              className="app-no-drag ml-1 px-2 py-0.5 rounded text-[11px] font-medium border transition-colors hover:brightness-110 whitespace-nowrap flex items-center gap-1.5"
+              style={bridgeEnabled
+                ? { background: 'rgba(16,185,129,0.14)', borderColor: 'rgba(16,185,129,0.42)', color: '#6ee7b7' }
+                : { background: 'rgba(100,116,139,0.14)', borderColor: 'rgba(100,116,139,0.35)', color: '#94a3b8' }}>
+              <span className="w-1.5 h-1.5 rounded-full" style={{ background: bridgeEnabled ? '#10b981' : '#64748b' }} />
+              {bridgeEnabled ? 'StarMap 桥接' : '桥接已关'}
             </button>
           </div>
 

@@ -273,7 +273,7 @@ function createMainWindow() {
           { label: '导出屏幕截图…', click: () => sendAct('out.cap_screen') },
           { label: '导出舞台截图…', click: () => sendAct('out.cap_stage') },
           { type: 'separator' },
-          { label: 'SVP StarMap Studio 对位图…', click: () => sendAct('out.starmap') }
+          { label: 'StarMap 本地桥接 (127.0.0.1:19420)', click: () => sendAct('out.bridge_toggle') }
         ]
       },
       {
@@ -994,29 +994,20 @@ function startSvpBridgeServer() {
   } catch { /* ignore */ }
 }
 
-ipcMain.handle('starmap:launch-external', () => {
-  const candidates: string[] = [];
-  if (process.platform === 'win32') {
-    const localApp = process.env.LOCALAPPDATA || '';
-    const progFiles = process.env.ProgramFiles || 'C:\\Program Files';
-    if (localApp) candidates.push(path.join(localApp, 'Programs', 'SVP StarMap Studio', 'SVP StarMap Studio.exe'));
-    candidates.push(path.join(progFiles, 'SVP StarMap Studio', 'SVP StarMap Studio.exe'));
-  } else if (process.platform === 'darwin') {
-    candidates.push('/Applications/SVP StarMap Studio.app');
-  }
-  const found = candidates.find((p) => p && fs.existsSync(p));
-  if (!found) return { ok: false, notFound: true };
-  try {
-    if (process.platform === 'darwin') {
-      shell.openPath(found);
-    } else {
-      const child = spawn(found, [], { detached: true, stdio: 'ignore' });
-      child.unref();
-    }
-    return { ok: true };
-  } catch {
-    return { ok: false, notFound: true };
-  }
+function stopSvpBridgeServer() {
+  if (!svpBridgeServer) return;
+  try { svpBridgeServer.close(); } catch { /* ignore */ }
+  svpBridgeServer = null;
+}
+
+ipcMain.handle('svp:bridge-set-enabled', (_e, enabled: boolean) => {
+  if (enabled) startSvpBridgeServer();
+  else stopSvpBridgeServer();
+  return { ok: true, enabled: !!svpBridgeServer, port: 19420 };
+});
+
+ipcMain.handle('svp:bridge-get-status', () => {
+  return { enabled: !!svpBridgeServer, port: 19420 };
 });
 
 ipcMain.handle('svp:confirm-quit', () => {
