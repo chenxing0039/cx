@@ -99,20 +99,28 @@
 
     /* Pure Flat Industrial Inspector Sections (1px horizontal dividers, ZERO nested boxes) */
     .insp-sec { padding: 10px 12px; border-bottom: 1px solid var(--border); }
-    .insp-title { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 8px; display: flex; align-items: center; justify-content: space-between; }
-    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+    .insp-title { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 8px; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
     .row:last-child { margin-bottom: 0; }
+    .row > span, .row > label { white-space: nowrap; flex-shrink: 0; }
     .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
     .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
     .grid5 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
     .field { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
-    .field span { color: var(--muted); font-size: 11px; flex-shrink: 0; }
+    .field span { color: var(--muted); font-size: 11px; flex-shrink: 0; white-space: nowrap; }
     .field input[type="number"] { width: 72px; text-align: right; }
+    input[type="number"]::-webkit-inner-spin-button,
+    input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+    input[type="number"] { -moz-appearance: textfield; }
     .scrub-lbl { cursor: ew-resize; }
     .scrub-lbl:hover { color: #fff; }
-    .mini-btn { height: 22px; padding: 0 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-input); color: #cbd5e1; font-size: 11px; }
+    .mini-btn { height: 22px; padding: 0 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-input); color: #cbd5e1; font-size: 11px; white-space: nowrap; flex-shrink: 0; }
     .mini-btn:hover { background: var(--bg-hover); color: #fff; }
     .mini-btn.active { background: #3b82f6; border-color: #3b82f6; color: #fff; }
+    .swatch-bar { display: flex; align-items: center; gap: 5px; flex-wrap: nowrap; }
+    .swatch-dot { width: 18px; height: 18px; border-radius: 4px; border: 1.5px solid rgba(255,255,255,0.22); cursor: pointer; flex-shrink: 0; padding: 0; }
+    .swatch-dot:hover { border-color: #fff; transform: scale(1.1); }
+    .swatch-dot.active { border-color: #3b82f6; box-shadow: 0 0 0 1.5px #3b82f6; }
 
     /* Tree List */
     .tree-item { height: 28px; padding: 0 8px; display: flex; align-items: center; justify-content: space-between; gap: 4px; border-bottom: 1px solid rgba(42,45,53,0.45); cursor: pointer; }
@@ -410,6 +418,19 @@
     </div>
   </div>
 
+  <!-- SVP-style Dark Close Confirmation Modal -->
+  <div id="closeConfirmModal" class="modal-bg hidden">
+    <div class="modal-box" style="width:360px;padding:18px;border:1px solid #2b3446;background:#121620;box-shadow:0 20px 50px rgba(0,0,0,0.65);">
+      <div style="font-size:14px;font-weight:600;color:#f8fafc;margin-bottom:8px;">退出 SVP StarMap Studio</div>
+      <div id="closeConfirmDesc" style="font-size:12px;color:#94a3b8;line-height:1.55;margin-bottom:16px;">是否先保存当前工程再退出软件？</div>
+      <div class="tb-group" style="justify-content:flex-end;gap:8px;">
+        <button id="btnCloseCancel" class="flat-btn" style="padding:0 12px;">取消</button>
+        <button id="btnCloseDiscard" class="flat-btn" style="padding:0 12px;background:#e11d48;border-color:#e11d48;color:#fff;font-weight:500;">直接退出</button>
+        <button id="btnCloseSaveQuit" class="flat-btn-primary" style="padding:0 14px;">保存并退出</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Hidden file inputs -->
   <input id="fileOpenProj" type="file" accept=".starmap,.json" class="hidden" />
   <input id="fileOpenSvp" type="file" accept=".svp,.json" class="hidden" />
@@ -423,8 +444,12 @@
     eyeOff: '<svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a21.8 21.8 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 7 11 7a21.8 21.8 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>',
     lock: '<svg class="ico ico-sm" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="1"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
     unlock: '<svg class="ico ico-sm" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="1"/><path d="M8 11V7a4 4 0 0 1 7.4-2"/></svg>',
-    trash: '<svg class="ico ico-sm" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>'
+    trash: '<svg class="ico ico-sm" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>',
+    reset: '<svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>'
   };
+
+  // Shared border color presets for BOTH Screen border and Mask outer stroke (1-click color unification)
+  const BORDER_SWATCHES = ['#ffffff', '#38bdf8', '#facc15', '#22c55e', '#f43f5e', '#fb923c', '#94a3b8'];
 
   // ===================== 10 NUMBERED COLOR PRESETS =====================
   const SCHEMES = [
@@ -482,7 +507,8 @@
     renderMode: 'standard', // standard | wireframe | solid_red | solid_green | solid_blue | solid_white | solid_gray
     schemeId: 'p2', customScheme: null, vibrancy: 'balanced', symmetricColors: true,
     labelStyle: 'stacked_pill',
-    labelOpacity: 100,
+    labelOpacity: 85,
+    syncLabelProps: true,
     transparentExport: false,
     showCabinetGrid: true, showCabinetLabels: true, showRgb1px: true, showCircleDiag: true, showColorBars: false, showScreenInfo: true,
     tool: 'select',
@@ -734,11 +760,9 @@
     c.restore();
   }
 
-  // ===================== 14 UNIFIED LABEL STYLES (WITH OPACITY & DYNAMIC FIT) =====================
+  // ===================== 14 UNIFIED LABEL STYLES (BG-ONLY OPACITY + DYNAMIC FIT) =====================
   function drawScreenNameplate(c, s, col, pixelScale) {
-    const alpha = Math.max(0, Math.min(1, (s.labelOpacity ?? state.labelOpacity ?? 100) / 100));
-    if (alpha <= 0) return;
-
+    const bgAlpha = Math.max(0, Math.min(1, (s.labelOpacity ?? state.labelOpacity ?? 85) / 100));
     const cx = s.x + s.w / 2, cy = s.y + s.h / 2, minDim = Math.min(s.w, s.h);
     const titleFs = (s.labelSize && s.labelSize > 0) ? s.labelSize : Math.max(20, Math.min(68, minDim * 0.06));
     const resFs = Math.max(12, titleFs * 0.54), subFs = Math.max(11, titleFs * 0.44);
@@ -758,9 +782,9 @@
       for (const ln of lines) maxW = Math.max(maxW, c.measureText(ln).width);
       return maxW;
     };
+    const withBg = (fn) => { if (bgAlpha <= 0.005) return; c.save(); c.globalAlpha *= bgAlpha; fn(); c.restore(); };
 
     c.save();
-    c.globalAlpha *= alpha;
     c.translate(cx, cy);
     if (s.labelRotation) c.rotate((s.labelRotation * Math.PI) / 180);
 
@@ -772,14 +796,15 @@
       c.font = `700 ${pFs}px ui-monospace, system-ui, sans-serif`;
       const pillH = pFs * 1.66, totalH = nameH + allSpecLines.length * (gap + pillH);
       let curY = -totalH / 2, rad = Math.max(6, tFs * 0.18);
-      c.fillStyle = 'rgba(18, 20, 30, 0.9)'; c.beginPath(); c.roundRect(-nameW / 2, curY, nameW, nameH, rad); c.fill();
+      withBg(() => { c.fillStyle = 'rgba(18, 20, 30, 0.94)'; c.beginPath(); c.roundRect(-nameW / 2, curY, nameW, nameH, rad); c.fill(); });
       c.fillStyle = '#ffffff'; c.font = `700 ${tFs}px system-ui, sans-serif`; c.textAlign = 'center'; c.textBaseline = 'middle';
       c.fillText(s.name, 0, curY + nameH / 2 + 1); curY += nameH + gap;
       c.font = `700 ${pFs}px ui-monospace, system-ui, sans-serif`;
       allSpecLines.forEach(txt => {
         const pw = Math.min(s.w * 0.9, c.measureText(txt).width + padX * 1.6);
-        c.fillStyle = 'rgba(255,255,255,0.88)'; c.beginPath(); c.roundRect(-pw / 2, curY, pw, pillH, rad); c.fill();
-        c.fillStyle = '#0f172a'; c.fillText(txt, 0, curY + pillH / 2 + 1); curY += pillH + gap;
+        withBg(() => { c.fillStyle = 'rgba(255,255,255,0.92)'; c.beginPath(); c.roundRect(-pw / 2, curY, pw, pillH, rad); c.fill(); });
+        c.fillStyle = bgAlpha < 0.25 ? '#ffffff' : '#0f172a';
+        c.fillText(txt, 0, curY + pillH / 2 + 1); curY += pillH + gap;
       });
       c.restore(); return;
     }
@@ -793,22 +818,26 @@
       c.font = `700 ${pFs}px ui-monospace, system-ui, sans-serif`;
       const totalH = nameH + allSpecLines.length * (gap + pillH);
       let curY = -totalH / 2;
-      c.shadowColor = 'rgba(0,0,0,0.42)'; c.shadowBlur = Math.max(6, tFs * 0.25); c.shadowOffsetY = Math.max(2, tFs * 0.08);
-      c.fillStyle = 'rgba(17, 20, 28, 0.94)';
-      c.beginPath(); c.roundRect(-nameW / 2, curY, nameW, nameH, nameH / 2); c.fill();
-      c.shadowBlur = 0; c.shadowOffsetY = 0;
-      c.strokeStyle = 'rgba(255,255,255,0.22)'; c.lineWidth = Math.max(1.2, 1.5 / pixelScale);
-      c.stroke();
+      withBg(() => {
+        c.shadowColor = 'rgba(0,0,0,0.42)'; c.shadowBlur = Math.max(6, tFs * 0.25); c.shadowOffsetY = Math.max(2, tFs * 0.08);
+        c.fillStyle = 'rgba(17, 20, 28, 0.95)';
+        c.beginPath(); c.roundRect(-nameW / 2, curY, nameW, nameH, nameH / 2); c.fill();
+        c.shadowBlur = 0; c.shadowOffsetY = 0;
+        c.strokeStyle = 'rgba(255,255,255,0.22)'; c.lineWidth = Math.max(1.2, 1.5 / pixelScale); c.stroke();
+      });
       c.fillStyle = '#ffffff'; c.font = `800 ${tFs}px system-ui, sans-serif`; c.textAlign = 'center'; c.textBaseline = 'middle';
       c.fillText(s.name, 0, curY + nameH / 2 + 0.5);
       curY += nameH + gap;
       c.font = `700 ${pFs}px ui-monospace, system-ui, sans-serif`;
       allSpecLines.forEach(txt => {
         const pw = Math.min(s.w * 0.9, Math.max(pillH * 3.2, c.measureText(txt).width + pillH * 1.25));
-        c.fillStyle = 'rgba(248, 250, 252, 0.93)';
-        c.beginPath(); c.roundRect(-pw / 2, curY, pw, pillH, pillH / 2); c.fill();
-        c.strokeStyle = 'rgba(15, 23, 42, 0.16)'; c.lineWidth = Math.max(1, 1.2 / pixelScale); c.stroke();
-        c.fillStyle = '#0f172a'; c.fillText(txt, 0, curY + pillH / 2 + 0.5);
+        withBg(() => {
+          c.fillStyle = 'rgba(248, 250, 252, 0.94)';
+          c.beginPath(); c.roundRect(-pw / 2, curY, pw, pillH, pillH / 2); c.fill();
+          c.strokeStyle = 'rgba(15, 23, 42, 0.16)'; c.lineWidth = Math.max(1, 1.2 / pixelScale); c.stroke();
+        });
+        c.fillStyle = bgAlpha < 0.25 ? '#ffffff' : '#0f172a';
+        c.fillText(txt, 0, curY + pillH / 2 + 0.5);
         curY += pillH + gap;
       });
       c.restore(); return;
@@ -822,25 +851,26 @@
       const boxW = Math.min(s.w * 0.9, Math.max(titleFs * 7.2, maxTW + padX * 2));
       const boxH = padY * 2 + titleFs * 1.18 + titleFs * 0.36 + allSpecLines.length * resFs + Math.max(0, allSpecLines.length - 1) * lineGap;
       const ch = Math.min(boxW, boxH) * 0.14, bx = -boxW / 2, by = -boxH / 2;
-      c.beginPath();
-      c.moveTo(bx + ch, by); c.lineTo(bx + boxW - ch, by); c.lineTo(bx + boxW, by + ch);
-      c.lineTo(bx + boxW, by + boxH - ch); c.lineTo(bx + boxW - ch, by + boxH);
-      c.lineTo(bx + ch, by + boxH); c.lineTo(bx, by + boxH - ch); c.lineTo(bx, by + ch); c.closePath();
-      c.fillStyle = 'rgba(11, 16, 26, 0.86)'; c.fill();
-      c.strokeStyle = 'rgba(148, 163, 184, 0.42)'; c.lineWidth = Math.max(1.5, 2 / pixelScale); c.stroke();
-      // Top cyan accent bar
-      const barW = Math.min(boxW - ch * 2.2, boxW * 0.52), barH = Math.max(3, titleFs * 0.1);
-      c.fillStyle = '#38bdf8'; c.fillRect(-barW / 2, by, barW, barH);
+      withBg(() => {
+        c.beginPath();
+        c.moveTo(bx + ch, by); c.lineTo(bx + boxW - ch, by); c.lineTo(bx + boxW, by + ch);
+        c.lineTo(bx + boxW, by + boxH - ch); c.lineTo(bx + boxW - ch, by + boxH);
+        c.lineTo(bx + ch, by + boxH); c.lineTo(bx, by + boxH - ch); c.lineTo(bx, by + ch); c.closePath();
+        c.fillStyle = 'rgba(11, 16, 26, 0.92)'; c.fill();
+        c.strokeStyle = 'rgba(148, 163, 184, 0.45)'; c.lineWidth = Math.max(1.5, 2 / pixelScale); c.stroke();
+        const barW = Math.min(boxW - ch * 2.2, boxW * 0.52), barH = Math.max(3, titleFs * 0.1);
+        c.fillStyle = '#38bdf8'; c.fillRect(-barW / 2, by, barW, barH);
+      });
       c.textAlign = 'center'; c.textBaseline = 'middle';
       let curY = by + padY + titleFs * 0.58;
       c.font = tFont; c.fillStyle = '#f8fafc'; c.fillText(s.name, 0, curY);
       curY += titleFs * 0.62;
-      c.fillStyle = 'rgba(56, 189, 248, 0.45)'; c.fillRect(bx + padX * 0.7, curY, boxW - padX * 1.4, Math.max(1, 1.2 / pixelScale));
+      c.fillStyle = 'rgba(56, 189, 248, 0.65)'; c.fillRect(bx + padX * 0.7, curY, boxW - padX * 1.4, Math.max(1, 1.2 / pixelScale));
       curY += titleFs * 0.32;
       c.font = sFont;
       allSpecLines.forEach((ln, idx) => {
         curY += resFs * 0.5;
-        c.fillStyle = idx === 0 ? '#38bdf8' : '#cbd5e1';
+        c.fillStyle = idx === 0 ? '#38bdf8' : '#e2e8f0';
         c.fillText(ln, 0, curY);
         curY += resFs * 0.5 + lineGap;
       });
@@ -864,29 +894,32 @@
       const hdrH = tFs * 1.64, bodyH = lblFs * 1.4 + valFs * 1.9 + valFs * 0.7, boxH = hdrH + bodyH;
       const bx = -boxW / 2, by = -boxH / 2, rad = Math.max(6, tFs * 0.2);
 
-      c.save();
-      c.beginPath(); c.roundRect(bx, by, boxW, boxH, rad); c.clip();
-      c.fillStyle = 'rgba(15, 20, 30, 0.94)'; c.fillRect(bx, by, boxW, hdrH);
-      c.fillStyle = 'rgba(248, 250, 252, 0.94)'; c.fillRect(bx, by + hdrH, boxW, bodyH);
+      withBg(() => {
+        c.save();
+        c.beginPath(); c.roundRect(bx, by, boxW, boxH, rad); c.clip();
+        c.fillStyle = 'rgba(15, 20, 30, 0.95)'; c.fillRect(bx, by, boxW, hdrH);
+        c.fillStyle = 'rgba(248, 250, 252, 0.95)'; c.fillRect(bx, by + hdrH, boxW, bodyH);
+        c.restore();
+        c.strokeStyle = 'rgba(255,255,255,0.28)'; c.lineWidth = Math.max(1.2, 1.5 / pixelScale);
+        c.beginPath(); c.roundRect(bx, by, boxW, boxH, rad); c.stroke();
+      });
       c.textAlign = 'center'; c.textBaseline = 'middle';
       c.fillStyle = '#ffffff'; c.font = `800 ${tFs}px system-ui, sans-serif`;
       c.fillText(s.name, 0, by + hdrH / 2 + 0.5);
       let cxCell = bx;
+      const lightText = bgAlpha < 0.25;
       cols.forEach((it, i) => {
         const cw = colWidths[i] * scaleW;
         if (i > 0) {
-          c.fillStyle = 'rgba(15, 23, 42, 0.14)';
+          c.fillStyle = lightText ? 'rgba(255,255,255,0.28)' : 'rgba(15, 23, 42, 0.16)';
           c.fillRect(cxCell, by + hdrH + bodyH * 0.18, Math.max(1, 1.2 / pixelScale), bodyH * 0.64);
         }
-        c.fillStyle = '#64748b'; c.font = `700 ${lblFs}px system-ui, sans-serif`;
+        c.fillStyle = lightText ? '#cbd5e1' : '#64748b'; c.font = `700 ${lblFs}px system-ui, sans-serif`;
         c.fillText(it.k, cxCell + cw / 2, by + hdrH + bodyH * 0.30);
-        c.fillStyle = '#0f172a'; c.font = `800 ${valFs}px ui-monospace, monospace`;
+        c.fillStyle = lightText ? '#ffffff' : '#0f172a'; c.font = `800 ${valFs}px ui-monospace, monospace`;
         c.fillText(it.v, cxCell + cw / 2, by + hdrH + bodyH * 0.68);
         cxCell += cw;
       });
-      c.restore();
-      c.strokeStyle = 'rgba(255,255,255,0.28)'; c.lineWidth = Math.max(1.2, 1.5 / pixelScale);
-      c.beginPath(); c.roundRect(bx, by, boxW, boxH, rad); c.stroke();
       c.restore(); return;
     }
 
@@ -899,26 +932,27 @@
       const boxH = padY * 2 + titleFs * 1.2 + titleFs * 0.32 + allSpecLines.length * resFs + Math.max(0, allSpecLines.length - 1) * lineGap;
       const bx = -boxW / 2, by = -boxH / 2, rad = Math.max(12, titleFs * 0.36);
 
-      c.shadowColor = 'rgba(0,0,0,0.45)'; c.shadowBlur = Math.max(12, titleFs * 0.5); c.shadowOffsetY = Math.max(3, titleFs * 0.12);
-      const grad = c.createLinearGradient(bx, by, bx, by + boxH);
-      grad.addColorStop(0, 'rgba(24, 30, 44, 0.80)'); grad.addColorStop(1, 'rgba(12, 16, 25, 0.88)');
-      c.fillStyle = grad; c.beginPath(); c.roundRect(bx, by, boxW, boxH, rad); c.fill();
-      c.shadowBlur = 0; c.shadowOffsetY = 0;
-      c.strokeStyle = 'rgba(255,255,255,0.28)'; c.lineWidth = Math.max(1.2, 1.5 / pixelScale); c.stroke();
-      // Subtle top inner highlight
-      c.strokeStyle = 'rgba(255,255,255,0.14)'; c.beginPath(); c.roundRect(bx + 2, by + 2, boxW - 4, boxH - 4, Math.max(8, rad - 2)); c.stroke();
+      withBg(() => {
+        c.shadowColor = 'rgba(0,0,0,0.45)'; c.shadowBlur = Math.max(12, titleFs * 0.5); c.shadowOffsetY = Math.max(3, titleFs * 0.12);
+        const grad = c.createLinearGradient(bx, by, bx, by + boxH);
+        grad.addColorStop(0, 'rgba(24, 30, 44, 0.86)'); grad.addColorStop(1, 'rgba(12, 16, 25, 0.92)');
+        c.fillStyle = grad; c.beginPath(); c.roundRect(bx, by, boxW, boxH, rad); c.fill();
+        c.shadowBlur = 0; c.shadowOffsetY = 0;
+        c.strokeStyle = 'rgba(255,255,255,0.32)'; c.lineWidth = Math.max(1.2, 1.5 / pixelScale); c.stroke();
+        c.strokeStyle = 'rgba(255,255,255,0.16)'; c.beginPath(); c.roundRect(bx + 2, by + 2, boxW - 4, boxH - 4, Math.max(8, rad - 2)); c.stroke();
+      });
 
       c.textAlign = 'center'; c.textBaseline = 'middle';
       let curY = by + padY + titleFs * 0.56;
       c.font = tFont;
       const nameW = c.measureText(s.name).width, dotR = Math.max(3.5, titleFs * 0.12);
       c.fillStyle = '#38bdf8'; c.beginPath(); c.arc(-nameW / 2 - dotR * 2.4, curY, dotR, 0, Math.PI * 2); c.fill();
-      c.fillStyle = '#f8fafc'; c.fillText(s.name, dotR, curY);
+      c.fillStyle = '#ffffff'; c.fillText(s.name, dotR, curY);
       curY += titleFs * 0.72;
       c.font = sFont;
       allSpecLines.forEach((ln, idx) => {
         curY += resFs * 0.5;
-        c.fillStyle = idx === 0 ? '#e2e8f0' : '#94a3b8';
+        c.fillStyle = idx === 0 ? '#f1f5f9' : '#cbd5e1';
         c.fillText(ln, 0, curY);
         curY += resFs * 0.5 + lineGap;
       });
@@ -941,16 +975,14 @@
       const topX = -baseW / 2 - offX / 2, topY = -totalH / 2;
       const botX = -baseW / 2 + offX / 2, botY = topY + topH - offY;
 
-      // White lower technical card with crisp shadow
-      c.shadowColor = 'rgba(0,0,0,0.42)'; c.shadowBlur = Math.max(10, tFs * 0.35); c.shadowOffsetY = Math.max(3, tFs * 0.1);
-      c.fillStyle = '#ffffff'; c.fillRect(botX, botY, baseW, botH);
-      c.shadowBlur = 0; c.shadowOffsetY = 0;
-      c.strokeStyle = 'rgba(15, 23, 42, 0.12)'; c.lineWidth = Math.max(1, 1.2 / pixelScale); c.strokeRect(botX, botY, baseW, botH);
-
-      // Solid jet-black upper title plaque overlapping
-      c.shadowColor = 'rgba(0,0,0,0.35)'; c.shadowBlur = Math.max(8, tFs * 0.28); c.shadowOffsetY = Math.max(2, tFs * 0.08);
-      c.fillStyle = '#05070a'; c.fillRect(topX, topY, baseW, topH);
-      c.shadowBlur = 0; c.shadowOffsetY = 0;
+      withBg(() => {
+        c.shadowColor = 'rgba(0,0,0,0.42)'; c.shadowBlur = Math.max(10, tFs * 0.35); c.shadowOffsetY = Math.max(3, tFs * 0.1);
+        c.fillStyle = '#ffffff'; c.fillRect(botX, botY, baseW, botH);
+        c.shadowBlur = 0; c.shadowOffsetY = 0;
+        c.strokeStyle = 'rgba(15, 23, 42, 0.12)'; c.lineWidth = Math.max(1, 1.2 / pixelScale); c.strokeRect(botX, botY, baseW, botH);
+        c.shadowColor = 'rgba(0,0,0,0.35)'; c.shadowBlur = Math.max(8, tFs * 0.28); c.shadowOffsetY = Math.max(2, tFs * 0.08);
+        c.fillStyle = '#05070a'; c.fillRect(topX, topY, baseW, topH);
+      });
 
       c.textAlign = 'center'; c.textBaseline = 'middle';
       c.fillStyle = '#ffffff'; c.font = `800 ${tFs}px system-ui, sans-serif`;
@@ -960,7 +992,7 @@
       c.font = `700 ${sFs}px ui-monospace, monospace`;
       allSpecLines.forEach((ln, idx) => {
         curY += sFs * 0.5;
-        c.fillStyle = idx === 0 ? '#09090b' : '#334155';
+        c.fillStyle = bgAlpha < 0.25 ? '#ffffff' : (idx === 0 ? '#09090b' : '#334155');
         c.fillText(ln, botX + baseW / 2, curY);
         curY += sFs * 0.5 + lineGap;
       });
@@ -988,45 +1020,40 @@
       const topH = padY + tFs * 1.35, botH = padY + specRows * sFs * 1.48 + sFs * 0.35;
       const boxH = topH + botH, bx = -boxW / 2, by = -boxH / 2, rad = Math.max(6, tFs * 0.18);
 
-      c.shadowColor = 'rgba(0,0,0,0.5)'; c.shadowBlur = Math.max(10, tFs * 0.35); c.shadowOffsetY = Math.max(3, tFs * 0.1);
-      const bg = c.createLinearGradient(bx, by, bx, by + boxH);
-      bg.addColorStop(0, 'rgba(38, 41, 48, 0.93)'); bg.addColorStop(1, 'rgba(18, 20, 25, 0.96)');
-      c.fillStyle = bg; c.beginPath(); c.roundRect(bx, by, boxW, boxH, rad); c.fill();
-      c.shadowBlur = 0; c.shadowOffsetY = 0;
-
-      const rim = c.createLinearGradient(bx, by, bx + boxW, by + boxH);
-      rim.addColorStop(0, 'rgba(226, 232, 240, 0.85)'); rim.addColorStop(0.5, 'rgba(148, 163, 184, 0.45)'); rim.addColorStop(1, 'rgba(226, 232, 240, 0.85)');
-      c.strokeStyle = rim; c.lineWidth = Math.max(1.8, 2.2 / pixelScale); c.stroke();
-
-      // Tiny precision corner '+' ticks
-      const tkOff = tFs * 0.34, tkLen = Math.max(3, tFs * 0.13);
-      c.strokeStyle = 'rgba(203, 213, 225, 0.55)'; c.lineWidth = Math.max(1, 1.2 / pixelScale);
-      [[bx+tkOff,by+tkOff],[bx+boxW-tkOff,by+tkOff],[bx+tkOff,by+boxH-tkOff],[bx+boxW-tkOff,by+boxH-tkOff]].forEach(([px,py]) => {
-        c.beginPath(); c.moveTo(px-tkLen,py); c.lineTo(px+tkLen,py); c.moveTo(px,py-tkLen); c.lineTo(px,py+tkLen); c.stroke();
+      withBg(() => {
+        c.shadowColor = 'rgba(0,0,0,0.5)'; c.shadowBlur = Math.max(10, tFs * 0.35); c.shadowOffsetY = Math.max(3, tFs * 0.1);
+        const bg = c.createLinearGradient(bx, by, bx, by + boxH);
+        bg.addColorStop(0, 'rgba(38, 41, 48, 0.95)'); bg.addColorStop(1, 'rgba(18, 20, 25, 0.97)');
+        c.fillStyle = bg; c.beginPath(); c.roundRect(bx, by, boxW, boxH, rad); c.fill();
+        c.shadowBlur = 0; c.shadowOffsetY = 0;
+        const rim = c.createLinearGradient(bx, by, bx + boxW, by + boxH);
+        rim.addColorStop(0, 'rgba(226, 232, 240, 0.85)'); rim.addColorStop(0.5, 'rgba(148, 163, 184, 0.45)'); rim.addColorStop(1, 'rgba(226, 232, 240, 0.85)');
+        c.strokeStyle = rim; c.lineWidth = Math.max(1.8, 2.2 / pixelScale); c.stroke();
+        const tkOff = tFs * 0.34, tkLen = Math.max(3, tFs * 0.13);
+        c.strokeStyle = 'rgba(203, 213, 225, 0.55)'; c.lineWidth = Math.max(1, 1.2 / pixelScale);
+        [[bx+tkOff,by+tkOff],[bx+boxW-tkOff,by+tkOff],[bx+tkOff,by+boxH-tkOff],[bx+boxW-tkOff,by+boxH-tkOff]].forEach(([px,py]) => {
+          c.beginPath(); c.moveTo(px-tkLen,py); c.lineTo(px+tkLen,py); c.moveTo(px,py-tkLen); c.lineTo(px,py+tkLen); c.stroke();
+        });
       });
 
-      // Title
       c.textAlign = 'center'; c.textBaseline = 'middle';
       c.fillStyle = '#ffffff'; c.font = `800 ${tFs}px system-ui, sans-serif`;
       c.fillText(s.name, 0, by + topH * 0.54);
 
-      // Horizontal hairline divider
       const divY = by + topH;
-      c.fillStyle = 'rgba(226, 232, 240, 0.24)'; c.fillRect(bx + padX * 0.72, divY, boxW - padX * 1.44, Math.max(1, 1.2 / pixelScale));
+      c.fillStyle = 'rgba(226, 232, 240, 0.35)'; c.fillRect(bx + padX * 0.72, divY, boxW - padX * 1.44, Math.max(1, 1.2 / pixelScale));
 
-      // Structured 2-column specs
       c.font = `600 ${sFs}px ui-monospace, monospace`;
-      c.fillStyle = '#e2e8f0';
       if (hasRight) {
         const divX = -specTotalW / 2 + lw + colGap / 2;
-        c.fillStyle = 'rgba(226, 232, 240, 0.25)';
+        c.fillStyle = 'rgba(226, 232, 240, 0.32)';
         c.fillRect(divX, divY + botH * 0.18, Math.max(1, 1.2 / pixelScale), botH * 0.64);
-        c.fillStyle = '#e2e8f0'; c.textAlign = 'right';
+        c.fillStyle = '#f8fafc'; c.textAlign = 'right';
         leftLines.forEach((ln, i) => c.fillText(ln, divX - colGap * 0.42, divY + botH * (0.34 + i * 0.34)));
-        c.textAlign = 'left'; c.fillStyle = '#cbd5e1';
+        c.textAlign = 'left'; c.fillStyle = '#e2e8f0';
         rightLines.forEach((ln, i) => c.fillText(ln, divX + colGap * 0.42, divY + botH * (rightLines.length === 1 ? 0.5 : (0.34 + i * 0.34))));
       } else {
-        c.textAlign = 'center';
+        c.fillStyle = '#f8fafc'; c.textAlign = 'center';
         c.fillText(whText, 0, divY + botH * 0.5);
       }
       c.restore(); return;
@@ -1041,22 +1068,26 @@
       const boxH = padY * 2 + titleFs * 1.2 + titleFs * 0.42 + allSpecLines.length * resFs + Math.max(0, allSpecLines.length - 1) * lineGap;
       const bx = -boxW / 2, by = -boxH / 2, inset = Math.max(4, titleFs * 0.14);
 
-      c.shadowColor = 'rgba(0,0,0,0.38)'; c.shadowBlur = Math.max(10, titleFs * 0.35); c.shadowOffsetY = Math.max(3, titleFs * 0.1);
-      c.fillStyle = '#fafaf9'; c.fillRect(bx, by, boxW, boxH);
-      c.shadowBlur = 0; c.shadowOffsetY = 0;
-      c.strokeStyle = '#09090b'; c.lineWidth = Math.max(2, titleFs * 0.06);
-      c.strokeRect(bx + inset, by + inset, boxW - inset * 2, boxH - inset * 2);
+      withBg(() => {
+        c.shadowColor = 'rgba(0,0,0,0.38)'; c.shadowBlur = Math.max(10, titleFs * 0.35); c.shadowOffsetY = Math.max(3, titleFs * 0.1);
+        c.fillStyle = '#fafaf9'; c.fillRect(bx, by, boxW, boxH);
+        c.shadowBlur = 0; c.shadowOffsetY = 0;
+        c.strokeStyle = '#09090b'; c.lineWidth = Math.max(2, titleFs * 0.06);
+        c.strokeRect(bx + inset, by + inset, boxW - inset * 2, boxH - inset * 2);
+      });
 
+      const inkMain = bgAlpha < 0.25 ? '#ffffff' : '#09090b';
+      const inkSub = bgAlpha < 0.25 ? '#e2e8f0' : '#27272a';
       c.textAlign = 'center'; c.textBaseline = 'middle';
       let curY = by + padY + titleFs * 0.56;
-      c.fillStyle = '#09090b'; c.font = tFont; c.fillText(s.name, 0, curY);
+      c.fillStyle = inkMain; c.font = tFont; c.fillText(s.name, 0, curY);
       curY += titleFs * 0.64;
-      c.fillStyle = '#18181b'; c.fillRect(bx + padX * 0.72, curY, boxW - padX * 1.44, Math.max(1.2, 1.5 / pixelScale));
+      c.fillStyle = inkMain; c.fillRect(bx + padX * 0.72, curY, boxW - padX * 1.44, Math.max(1.2, 1.5 / pixelScale));
       curY += titleFs * 0.34;
       c.font = sFont;
       allSpecLines.forEach((ln, idx) => {
         curY += resFs * 0.5;
-        c.fillStyle = idx === 0 ? '#09090b' : '#3f3f46';
+        c.fillStyle = idx === 0 ? inkMain : inkSub;
         c.fillText(ln, 0, curY);
         curY += resFs * 0.5 + lineGap;
       });
@@ -1072,20 +1103,17 @@
       const boxH = padY * 2 + titleFs * 1.2 + titleFs * 0.34 + allSpecLines.length * resFs + Math.max(0, allSpecLines.length - 1) * lineGap;
       const bx = -boxW / 2, by = -boxH / 2, rad = Math.max(10, titleFs * 0.28), inset = Math.max(5, titleFs * 0.16);
 
-      c.shadowColor = 'rgba(0,0,0,0.48)'; c.shadowBlur = Math.max(12, titleFs * 0.4); c.shadowOffsetY = Math.max(3, titleFs * 0.1);
-      c.fillStyle = 'rgba(13, 15, 20, 0.88)'; c.beginPath(); c.roundRect(bx, by, boxW, boxH, rad); c.fill();
-      c.shadowBlur = 0; c.shadowOffsetY = 0;
-      c.strokeStyle = 'rgba(255,255,255,0.48)'; c.lineWidth = Math.max(1.2, 1.5 / pixelScale); c.stroke();
-      c.strokeStyle = 'rgba(255,255,255,0.20)'; c.lineWidth = Math.max(1, 1.1 / pixelScale);
-      c.beginPath(); c.roundRect(bx + inset, by + inset, boxW - inset * 2, boxH - inset * 2, Math.max(5, rad - inset * 0.6)); c.stroke();
-
-      // Left & right midpoint micro ticks
-      const tickW = Math.max(6, titleFs * 0.22);
-      c.strokeStyle = 'rgba(255,255,255,0.55)'; c.lineWidth = Math.max(1.2, 1.5 / pixelScale);
-      c.beginPath();
-      c.moveTo(bx + inset, 0); c.lineTo(bx + inset + tickW, 0);
-      c.moveTo(bx + boxW - inset - tickW, 0); c.lineTo(bx + boxW - inset, 0);
-      c.stroke();
+      withBg(() => {
+        c.shadowColor = 'rgba(0,0,0,0.48)'; c.shadowBlur = Math.max(12, titleFs * 0.4); c.shadowOffsetY = Math.max(3, titleFs * 0.1);
+        c.fillStyle = 'rgba(13, 15, 20, 0.92)'; c.beginPath(); c.roundRect(bx, by, boxW, boxH, rad); c.fill();
+        c.shadowBlur = 0; c.shadowOffsetY = 0;
+        c.strokeStyle = 'rgba(255,255,255,0.52)'; c.lineWidth = Math.max(1.2, 1.5 / pixelScale); c.stroke();
+        c.strokeStyle = 'rgba(255,255,255,0.22)'; c.lineWidth = Math.max(1, 1.1 / pixelScale);
+        c.beginPath(); c.roundRect(bx + inset, by + inset, boxW - inset * 2, boxH - inset * 2, Math.max(5, rad - inset * 0.6)); c.stroke();
+        const tickW = Math.max(6, titleFs * 0.22);
+        c.strokeStyle = 'rgba(255,255,255,0.55)'; c.lineWidth = Math.max(1.2, 1.5 / pixelScale);
+        c.beginPath(); c.moveTo(bx + inset, 0); c.lineTo(bx + inset + tickW, 0); c.moveTo(bx + boxW - inset - tickW, 0); c.lineTo(bx + boxW - inset, 0); c.stroke();
+      });
 
       c.textAlign = 'center'; c.textBaseline = 'middle';
       let curY = by + padY + titleFs * 0.56;
@@ -1094,7 +1122,7 @@
       c.font = sFont;
       allSpecLines.forEach((ln, idx) => {
         curY += resFs * 0.5;
-        c.fillStyle = idx === 0 ? '#f1f5f9' : '#94a3b8';
+        c.fillStyle = idx === 0 ? '#f8fafc' : '#cbd5e1';
         c.fillText(ln, 0, curY);
         curY += resFs * 0.5 + lineGap;
       });
@@ -1110,31 +1138,23 @@
       const boxW = Math.min(s.w * 0.9, Math.max(titleFs * 7.4, maxTW + padX * 2));
       const boxH = topH + botH, bx = -boxW / 2, by = -boxH / 2, rad = Math.max(8, titleFs * 0.24);
 
-      c.shadowColor = 'rgba(0,0,0,0.42)'; c.shadowBlur = Math.max(10, titleFs * 0.35); c.shadowOffsetY = Math.max(3, titleFs * 0.1);
-      c.fillStyle = '#f8fafc'; c.beginPath(); c.roundRect(bx, by, boxW, boxH, rad); c.fill();
-      c.shadowBlur = 0; c.shadowOffsetY = 0;
-
-      c.save();
-      c.beginPath(); c.roundRect(bx, by, boxW, boxH, rad); c.clip();
-      // Upper charcoal band
-      c.fillStyle = '#181a1f'; c.fillRect(bx, by, boxW, topH);
-      // Lower alabaster band
-      c.fillStyle = '#f4f5f7'; c.fillRect(bx, by + topH, boxW, botH);
-      // Crisp left diagonal ribbon accent stripes
-      const slant = boxH * 0.34, stripeW = Math.max(4, titleFs * 0.14);
-      c.fillStyle = '#525866';
-      c.beginPath(); c.moveTo(bx, by); c.lineTo(bx + slant * 0.62, by); c.lineTo(bx, by + topH * 1.15); c.closePath(); c.fill();
-      c.fillStyle = '#ffffff';
-      c.beginPath();
-      c.moveTo(bx + slant * 0.56, by); c.lineTo(bx + slant * 0.56 + stripeW, by);
-      c.lineTo(bx + stripeW, by + topH * 1.12); c.lineTo(bx, by + topH * 1.12);
-      c.closePath(); c.fill();
-      c.fillStyle = '#181a1f';
-      c.beginPath();
-      c.moveTo(bx + slant * 0.56 + stripeW * 1.8, by); c.lineTo(bx + slant * 0.56 + stripeW * 2.5, by);
-      c.lineTo(bx + stripeW * 2.5, by + topH * 1.25); c.lineTo(bx + stripeW * 1.8, by + topH * 1.25);
-      c.closePath(); c.fill();
-      c.restore();
+      withBg(() => {
+        c.shadowColor = 'rgba(0,0,0,0.42)'; c.shadowBlur = Math.max(10, titleFs * 0.35); c.shadowOffsetY = Math.max(3, titleFs * 0.1);
+        c.fillStyle = '#f8fafc'; c.beginPath(); c.roundRect(bx, by, boxW, boxH, rad); c.fill();
+        c.shadowBlur = 0; c.shadowOffsetY = 0;
+        c.save();
+        c.beginPath(); c.roundRect(bx, by, boxW, boxH, rad); c.clip();
+        c.fillStyle = '#181a1f'; c.fillRect(bx, by, boxW, topH);
+        c.fillStyle = '#f4f5f7'; c.fillRect(bx, by + topH, boxW, botH);
+        const slant = boxH * 0.34, stripeW = Math.max(4, titleFs * 0.14);
+        c.fillStyle = '#525866';
+        c.beginPath(); c.moveTo(bx, by); c.lineTo(bx + slant * 0.62, by); c.lineTo(bx, by + topH * 1.15); c.closePath(); c.fill();
+        c.fillStyle = '#ffffff';
+        c.beginPath(); c.moveTo(bx + slant * 0.56, by); c.lineTo(bx + slant * 0.56 + stripeW, by); c.lineTo(bx + stripeW, by + topH * 1.12); c.lineTo(bx, by + topH * 1.12); c.closePath(); c.fill();
+        c.fillStyle = '#181a1f';
+        c.beginPath(); c.moveTo(bx + slant * 0.56 + stripeW * 1.8, by); c.lineTo(bx + slant * 0.56 + stripeW * 2.5, by); c.lineTo(bx + stripeW * 2.5, by + topH * 1.25); c.lineTo(bx + stripeW * 1.8, by + topH * 1.25); c.closePath(); c.fill();
+        c.restore();
+      });
 
       c.textAlign = 'center'; c.textBaseline = 'middle';
       c.fillStyle = '#ffffff'; c.font = tFont;
@@ -1143,7 +1163,7 @@
       c.font = sFont;
       allSpecLines.forEach((ln, idx) => {
         curY += resFs * 0.5;
-        c.fillStyle = idx === 0 ? '#09090b' : '#334155';
+        c.fillStyle = bgAlpha < 0.25 ? '#ffffff' : (idx === 0 ? '#09090b' : '#334155');
         c.fillText(ln, 0, curY);
         curY += resFs * 0.5 + lineGap;
       });
@@ -1159,36 +1179,33 @@
       const boxH = padY * 2 + titleFs * 1.2 + titleFs * 0.34 + allSpecLines.length * resFs + Math.max(0, allSpecLines.length - 1) * lineGap;
       const bx = -boxW / 2, by = -boxH / 2, rad = Math.max(6, titleFs * 0.16);
 
-      c.shadowColor = 'rgba(0,0,0,0.48)'; c.shadowBlur = Math.max(12, titleFs * 0.38); c.shadowOffsetY = Math.max(3, titleFs * 0.1);
-      const bg = c.createLinearGradient(bx, by, bx, by + boxH);
-      bg.addColorStop(0, 'rgba(26, 29, 36, 0.90)'); bg.addColorStop(1, 'rgba(13, 15, 20, 0.94)');
-      c.fillStyle = bg; c.beginPath(); c.roundRect(bx, by, boxW, boxH, rad); c.fill();
-      c.shadowBlur = 0; c.shadowOffsetY = 0;
-      c.strokeStyle = 'rgba(255,255,255,0.22)'; c.lineWidth = Math.max(1.2, 1.4 / pixelScale); c.stroke();
-
-      // Vernier ruler tick marks along top & bottom edges
-      const marginX = titleFs * 0.62, spanW = boxW - marginX * 2;
-      const tickCount = Math.max(16, Math.min(48, Math.round(spanW / Math.max(8, titleFs * 0.24))));
-      const stepX = spanW / tickCount;
-      const shortTk = Math.max(4, titleFs * 0.16), tallTk = shortTk * 1.85;
-      c.strokeStyle = 'rgba(226, 232, 240, 0.42)'; c.lineWidth = Math.max(1, 1.1 / pixelScale);
-      c.beginPath();
-      for (let i = 0; i <= tickCount; i++) {
-        const tx = bx + marginX + i * stepX, len = (i % 5 === 0) ? tallTk : shortTk;
-        c.moveTo(tx, by + 1); c.lineTo(tx, by + 1 + len);
-        c.moveTo(tx, by + boxH - 1); c.lineTo(tx, by + boxH - 1 - len);
-      }
-      c.stroke();
-
-      // Subtle corner L-brackets inside
-      const arm = Math.max(7, titleFs * 0.24), ci = Math.max(6, titleFs * 0.2);
-      c.strokeStyle = 'rgba(226, 232, 240, 0.45)';
-      c.beginPath();
-      c.moveTo(bx+ci, by+ci+arm); c.lineTo(bx+ci, by+ci); c.lineTo(bx+ci+arm, by+ci);
-      c.moveTo(bx+boxW-ci-arm, by+ci); c.lineTo(bx+boxW-ci, by+ci); c.lineTo(bx+boxW-ci, by+ci+arm);
-      c.moveTo(bx+ci, by+boxH-ci-arm); c.lineTo(bx+ci, by+boxH-ci); c.lineTo(bx+ci+arm, by+boxH-ci);
-      c.moveTo(bx+boxW-ci-arm, by+boxH-ci); c.lineTo(bx+boxW-ci, by+boxH-ci); c.lineTo(bx+boxW-ci, by+boxH-ci-arm);
-      c.stroke();
+      withBg(() => {
+        c.shadowColor = 'rgba(0,0,0,0.48)'; c.shadowBlur = Math.max(12, titleFs * 0.38); c.shadowOffsetY = Math.max(3, titleFs * 0.1);
+        const bg = c.createLinearGradient(bx, by, bx, by + boxH);
+        bg.addColorStop(0, 'rgba(26, 29, 36, 0.92)'); bg.addColorStop(1, 'rgba(13, 15, 20, 0.95)');
+        c.fillStyle = bg; c.beginPath(); c.roundRect(bx, by, boxW, boxH, rad); c.fill();
+        c.shadowBlur = 0; c.shadowOffsetY = 0;
+        c.strokeStyle = 'rgba(255,255,255,0.24)'; c.lineWidth = Math.max(1.2, 1.4 / pixelScale); c.stroke();
+        const marginX = titleFs * 0.62, spanW = boxW - marginX * 2;
+        const tickCount = Math.max(16, Math.min(48, Math.round(spanW / Math.max(8, titleFs * 0.24))));
+        const stepX = spanW / tickCount, shortTk = Math.max(4, titleFs * 0.16), tallTk = shortTk * 1.85;
+        c.strokeStyle = 'rgba(226, 232, 240, 0.45)'; c.lineWidth = Math.max(1, 1.1 / pixelScale);
+        c.beginPath();
+        for (let i = 0; i <= tickCount; i++) {
+          const tx = bx + marginX + i * stepX, len = (i % 5 === 0) ? tallTk : shortTk;
+          c.moveTo(tx, by + 1); c.lineTo(tx, by + 1 + len);
+          c.moveTo(tx, by + boxH - 1); c.lineTo(tx, by + boxH - 1 - len);
+        }
+        c.stroke();
+        const arm = Math.max(7, titleFs * 0.24), ci = Math.max(6, titleFs * 0.2);
+        c.strokeStyle = 'rgba(226, 232, 240, 0.48)';
+        c.beginPath();
+        c.moveTo(bx+ci, by+ci+arm); c.lineTo(bx+ci, by+ci); c.lineTo(bx+ci+arm, by+ci);
+        c.moveTo(bx+boxW-ci-arm, by+ci); c.lineTo(bx+boxW-ci, by+ci); c.lineTo(bx+boxW-ci, by+ci+arm);
+        c.moveTo(bx+ci, by+boxH-ci-arm); c.lineTo(bx+ci, by+boxH-ci); c.lineTo(bx+ci+arm, by+boxH-ci);
+        c.moveTo(bx+boxW-ci-arm, by+boxH-ci); c.lineTo(bx+boxW-ci, by+boxH-ci); c.lineTo(bx+boxW-ci, by+boxH-ci-arm);
+        c.stroke();
+      });
 
       c.textAlign = 'center'; c.textBaseline = 'middle';
       let curY = by + padY + titleFs * 0.56;
@@ -1197,7 +1214,7 @@
       c.font = sFont;
       allSpecLines.forEach((ln, idx) => {
         curY += resFs * 0.5;
-        c.fillStyle = idx === 0 ? '#e2e8f0' : '#94a3b8';
+        c.fillStyle = idx === 0 ? '#f1f5f9' : '#cbd5e1';
         c.fillText(ln, 0, curY);
         curY += resFs * 0.5 + lineGap;
       });
@@ -1218,9 +1235,11 @@
     // 预设 14: 中心圆环 (target)
     if (style === 'target') {
       const r1 = Math.min(s.w, s.h) * 0.27, r2 = r1 * 0.82;
-      c.fillStyle = 'rgba(6,8,14,0.74)'; c.beginPath(); c.arc(0, 0, r1, 0, Math.PI * 2); c.fill();
-      c.strokeStyle = col.border; c.lineWidth = Math.max(2, 3 / pixelScale); c.beginPath(); c.arc(0, 0, r1, 0, Math.PI * 2); c.stroke();
-      c.strokeStyle = col.gridLine; c.lineWidth = Math.max(1.2, 1.5 / pixelScale); c.setLineDash([8 / pixelScale, 6 / pixelScale]); c.beginPath(); c.arc(0, 0, r2, 0, Math.PI * 2); c.stroke(); c.setLineDash([]);
+      withBg(() => {
+        c.fillStyle = 'rgba(6,8,14,0.80)'; c.beginPath(); c.arc(0, 0, r1, 0, Math.PI * 2); c.fill();
+        c.strokeStyle = col.border; c.lineWidth = Math.max(2, 3 / pixelScale); c.beginPath(); c.arc(0, 0, r1, 0, Math.PI * 2); c.stroke();
+        c.strokeStyle = col.gridLine; c.lineWidth = Math.max(1.2, 1.5 / pixelScale); c.setLineDash([8 / pixelScale, 6 / pixelScale]); c.beginPath(); c.arc(0, 0, r2, 0, Math.PI * 2); c.stroke(); c.setLineDash([]);
+      });
       const tFs = Math.min(titleFs * 0.88, r1 * 0.26), rFs = Math.min(resFs * 0.88, r1 * 0.17), sFs = Math.min(subFs * 0.86, r1 * 0.13);
       const rows = [{ txt: s.name, fs: tFs, col: col.text, wt: 800, fam: 'system-ui, sans-serif' }, { txt: whText, fs: rFs, col: col.border, wt: 700, fam: 'ui-monospace, monospace' }];
       subLines.forEach(ln => rows.push({ txt: ln, fs: sFs, col: col.subText, wt: 600, fam: 'ui-monospace, monospace' }));
@@ -1238,9 +1257,11 @@
     const gapY = titleFs * 0.28, contentH = rows.reduce((a, r) => a + r.fs, 0) + gapY * (rows.length - 1);
     const boxW = Math.min(s.w * 0.9, Math.max(260, hudMaxW + titleFs * 2.0)), boxH = contentH + titleFs * 1.1;
     const bx = -boxW / 2, by = -boxH / 2, arm = Math.min(boxW, boxH) * 0.22;
-    c.fillStyle = 'rgba(6,8,13,0.65)'; c.fillRect(bx, by, boxW, boxH);
-    c.strokeStyle = col.border; c.lineWidth = Math.max(2.5, 3.5 / pixelScale);
-    c.beginPath(); c.moveTo(bx, by + arm); c.lineTo(bx, by); c.lineTo(bx + arm, by); c.moveTo(bx + boxW - arm, by); c.lineTo(bx + boxW, by); c.lineTo(bx + boxW, by + arm); c.moveTo(bx, by + boxH - arm); c.lineTo(bx, by + boxH); c.lineTo(bx + arm, by + boxH); c.moveTo(bx + boxW - arm, by + boxH); c.lineTo(bx + boxW, by + boxH); c.lineTo(bx + boxW, by + boxH - arm); c.stroke();
+    withBg(() => {
+      c.fillStyle = 'rgba(6,8,13,0.72)'; c.fillRect(bx, by, boxW, boxH);
+      c.strokeStyle = col.border; c.lineWidth = Math.max(2.5, 3.5 / pixelScale);
+      c.beginPath(); c.moveTo(bx, by + arm); c.lineTo(bx, by); c.lineTo(bx + arm, by); c.moveTo(bx + boxW - arm, by); c.lineTo(bx + boxW, by); c.lineTo(bx + boxW, by + arm); c.moveTo(bx, by + boxH - arm); c.lineTo(bx, by + boxH); c.lineTo(bx + arm, by + boxH); c.moveTo(bx + boxW - arm, by + boxH); c.lineTo(bx + boxW, by + boxH); c.lineTo(bx + boxW, by + boxH - arm); c.stroke();
+    });
     let curY = -contentH / 2; c.textAlign = 'center'; c.textBaseline = 'middle';
     rows.forEach(r => { curY += r.fs / 2; c.fillStyle = r.col; c.font = `${r.wt} ${r.fs}px ${r.fam}`; c.fillText(r.txt, 0, curY); curY += r.fs / 2 + gapY; });
     c.restore();
@@ -1323,7 +1344,14 @@
         ['#ffffff','#facc15','#22d3ee','#22c55e','#e879f9','#ef4444','#3b82f6'].forEach((bc,i)=>{ c.fillStyle=bc; c.fillRect(bx+(barW/7)*i, by, barW/7+0.5, barH); });
       }
       if (state.showScreenInfo) drawScreenNameplate(c, s, col, opts.pixelScale);
-      if (state.showRgb1px) { const bw = isMapExport ? 1 : Math.max(1, 1.5/opts.pixelScale); c.fillStyle='#ef4444';c.fillRect(s.x,s.y,s.w,bw); c.fillStyle='#22c55e';c.fillRect(s.x,s.y+s.h-bw,s.w,bw); c.fillStyle='#3b82f6';c.fillRect(s.x,s.y,bw,s.h); c.fillStyle='#facc15';c.fillRect(s.x+s.w-bw,s.y,bw,s.h); }
+      if (state.showRgb1px) {
+        const bw = Math.max(1, (s.borderWidth ?? 2) / (isMapExport ? 1 : Math.min(1, opts.pixelScale * 2.2)));
+        c.save();
+        c.strokeStyle = s.borderColor || '#ffffff';
+        c.lineWidth = bw;
+        c.strokeRect(s.x + bw / 2, s.y + bw / 2, s.w - bw, s.h - bw);
+        c.restore();
+      }
       if (state.logoOverlay.mode === 'per_screen') drawLogoInRect(c, s.x, s.y, s.w, s.h);
     }
 
@@ -1334,13 +1362,13 @@
       if (isMaskExport) { if (opts.transparent) c.globalCompositeOperation = 'destination-out'; c.fillStyle = '#000000'; c.fill(); }
       else {
         if (opts.transparent && isMapExport && alpha >= 0.99) { c.globalCompositeOperation = 'destination-out'; c.fillStyle = '#000000'; c.fill(); c.globalCompositeOperation = 'source-over'; }
-        else { c.globalAlpha = alpha; c.fillStyle = col.maskFill; c.fill(); if (m.hatchFill) { c.fillStyle = createHatchPattern(c, m.strokeColor || '#ef4444', opts.pixelScale, 0.32); c.fill(); } c.globalAlpha = 1; }
+        else { c.globalAlpha = alpha; c.fillStyle = col.maskFill; c.fill(); if (m.hatchFill) { c.fillStyle = createHatchPattern(c, m.strokeColor || s.borderColor || '#ffffff', opts.pixelScale, 0.32); c.fill(); } c.globalAlpha = 1; }
       }
       c.restore();
     }
     c.restore();
 
-    // Mask Labels & Strokes (applied in same screen rotation transform)
+    // Mask Labels & Pure Outer Strokes (applied in same screen rotation transform)
     if (!isMaskExport) {
       c.save();
       if (applyRotation && s.rotation) { c.translate(cx, cy); c.rotate((s.rotation * Math.PI) / 180); c.translate(-cx, -cy); }
@@ -1355,14 +1383,33 @@
           const centroid = getMaskCentroid(m); c.translate(centroid.x+(m.labelOffsetX||0), centroid.y+(m.labelOffsetY||0)); c.rotate(((m.labelRotation||0)*Math.PI)/180);
           const baseFs = m.labelSize > 0 ? m.labelSize : Math.max(14, Math.min(42, Math.min(b.w,b.h)*0.095)), subFs = Math.max(11, baseFs*0.72), lineStep = baseFs*1.25, startY = -((lines.length-1)*lineStep)/2;
           c.textAlign = 'center'; c.textBaseline = 'middle'; c.shadowColor = 'rgba(0,0,0,0.9)'; c.shadowBlur = 10;
-          lines.forEach((ln, idx) => { c.font = ln.isTitle ? `700 ${baseFs}px system-ui, sans-serif` : `600 ${subFs}px ui-monospace, monospace`; c.fillStyle = ln.isTitle ? (m.labelColor || '#ffffff') : (m.strokeColor || '#facc15'); c.fillText(ln.text, 0, startY + idx*lineStep); });
+          lines.forEach((ln, idx) => { c.font = ln.isTitle ? `700 ${baseFs}px system-ui, sans-serif` : `600 ${subFs}px ui-monospace, monospace`; c.fillStyle = ln.isTitle ? (m.labelColor || '#ffffff') : (m.strokeColor || s.borderColor || '#ffffff'); c.fillText(ln.text, 0, startY + idx*lineStep); });
           c.restore();
         }
         if (m.strokeEnabled || m.mode === 'guide') {
-          c.save(); traceMaskPath(c, m); c.strokeStyle = m.strokeColor || '#ef4444';
-          c.lineWidth = Math.max(1, (m.strokeWidth || 4) / (isMapExport ? 1 : Math.min(1, opts.pixelScale*2.2)));
-          if (m.strokeDash || m.mode === 'guide') { const d = Math.max(8, c.lineWidth*3); c.setLineDash([d, d*0.7]); }
-          c.stroke(); c.setLineDash([]); c.restore();
+          const sw = Math.max(1, (m.strokeWidth ?? s.borderWidth ?? 2) / (isMapExport ? 1 : Math.min(1, opts.pixelScale * 2.2)));
+          c.save();
+          // Pure OUTER stroke: clip to (Screen rect MINUS Mask interior) using evenodd, then stroke 2x width!
+          c.beginPath();
+          c.rect(s.x, s.y, s.w, s.h);
+          if (m.shape === 'circle') {
+            c.moveTo(m.x + m.w, m.y + m.h / 2);
+            c.ellipse(m.x + m.w / 2, m.y + m.h / 2, Math.abs(m.w / 2), Math.abs(m.h / 2), 0, 0, Math.PI * 2);
+          } else if (m.shape === 'polygon' && m.points && m.points.length >= 3) {
+            c.moveTo(m.points[0].x, m.points[0].y);
+            for (let i = 1; i < m.points.length; i++) c.lineTo(m.points[i].x, m.points[i].y);
+            c.closePath();
+          } else {
+            c.rect(m.x, m.y, m.w, m.h);
+          }
+          c.clip('evenodd');
+          traceMaskPath(c, m);
+          c.strokeStyle = m.strokeColor || s.borderColor || '#ffffff';
+          c.lineWidth = sw * 2;
+          if (m.strokeDash || m.mode === 'guide') { const d = Math.max(8, sw * 3); c.setLineDash([d, d * 0.7]); }
+          c.stroke();
+          c.setLineDash([]);
+          c.restore();
         }
       }
       c.restore();
@@ -1591,7 +1638,7 @@
     if (penPoints.length < 3) { penPoints = []; setTool('select'); return; }
     const s = getScreen(state.selection.screenId) || state.screens[0]; if (!s) return;
     pushUndo();
-    const m = { id: nextId('msk'), name: `Mask ${String(s.masks.length+1).padStart(2,'0')}`, mode: 'subtract', shape: 'polygon', points: penPoints.map(p=>({x:Math.round(p.x),y:Math.round(p.y)})), opacity: 90, strokeEnabled: true, strokeColor: '#22d3ee', strokeWidth: 4, strokeDash: false, hatchFill: true, showName: true, showSize: false, showCoords: false, labelSize: 0, labelOffsetX: 0, labelOffsetY: 0, labelRotation: 0, labelColor: '#ffffff', visible: true, locked: false };
+    const m = { id: nextId('msk'), name: `Mask ${String(s.masks.length+1).padStart(2,'0')}`, mode: 'subtract', shape: 'polygon', points: penPoints.map(p=>({x:Math.round(p.x),y:Math.round(p.y)})), opacity: 90, strokeEnabled: true, strokeColor: s.borderColor || '#ffffff', strokeWidth: s.borderWidth ?? 2, strokeDash: false, hatchFill: false, showName: true, showSize: false, showCoords: false, labelSize: 0, labelOffsetX: 0, labelOffsetY: 0, labelRotation: 0, labelColor: '#ffffff', visible: true, locked: false };
     s.masks.push(m); s.expanded = true; state.selection = { type: 'mask', screenId: s.id, maskId: m.id, vertexIdx: -1 };
     penPoints = []; setTool('select'); renderTree(); renderInspector(); draw();
   }
@@ -1753,8 +1800,8 @@
         const cx=rx+rw/2, cy=ry+rh/2, hitScr = state.screens.find(s=>hitScreen(cx,cy,s)) || getScreen(state.selection.screenId) || state.screens[0];
         if (hitScr) {
           pushUndo(); const idx = hitScr.masks.length + 1;
-          const base = { id:nextId('msk'), mode:'subtract', opacity:90, strokeEnabled:true, strokeWidth:4, strokeDash:false, hatchFill:true, showName:true, showSize:false, showCoords:false, labelSize:0, labelOffsetX:0, labelOffsetY:0, labelRotation:0, labelColor:'#ffffff', visible:true, locked:false };
-          const m = state.tool==='trapezoid_mask' ? { ...base, name:`Mask ${String(idx).padStart(2,'0')}`, shape:'polygon', strokeColor:'#22d3ee', points:[{x:rx+Math.round(rw*0.16),y:ry},{x:rx+rw-Math.round(rw*0.16),y:ry},{x:rx+rw,y:ry+rh},{x:rx,y:ry+rh}] } : { ...base, name:`Mask ${String(idx).padStart(2,'0')}`, shape:state.tool==='circle_mask'?'circle':'rect', strokeColor:state.tool==='circle_mask'?'#facc15':'#ef4444', x:rx, y:ry, w:rw, h:rh };
+          const base = { id:nextId('msk'), mode:'subtract', opacity:90, strokeEnabled:true, strokeColor:hitScr.borderColor||'#ffffff', strokeWidth:hitScr.borderWidth??2, strokeDash:false, hatchFill:false, showName:true, showSize:false, showCoords:false, labelSize:0, labelOffsetX:0, labelOffsetY:0, labelRotation:0, labelColor:'#ffffff', visible:true, locked:false };
+          const m = state.tool==='trapezoid_mask' ? { ...base, name:`Mask ${String(idx).padStart(2,'0')}`, shape:'polygon', points:[{x:rx+Math.round(rw*0.16),y:ry},{x:rx+rw-Math.round(rw*0.16),y:ry},{x:rx+rw,y:ry+rh},{x:rx,y:ry+rh}] } : { ...base, name:`Mask ${String(idx).padStart(2,'0')}`, shape:state.tool==='circle_mask'?'circle':'rect', x:rx, y:ry, w:rw, h:rh };
           hitScr.masks.push(m); hitScr.expanded = true; state.selection = { type:'mask', screenId:hitScr.id, maskId:m.id, vertexIdx:-1 }; setTool('select'); renderTree(); renderInspector();
         }
       }
@@ -2052,14 +2099,17 @@
           <div class="insp-title">文字标注</div>
           <div class="row"><label style="display:flex;gap:4px;cursor:pointer;"><input id="mSN" type="checkbox" ${m.showName?'checked':''}/><span>名称</span></label><label style="display:flex;gap:4px;cursor:pointer;"><input id="mSS" type="checkbox" ${m.showSize?'checked':''}/><span>尺寸</span></label><label style="display:flex;gap:4px;cursor:pointer;"><input id="mSC" type="checkbox" ${m.showCoords?'checked':''}/><span>坐标</span></label></div>
           <div class="row"><span style="color:var(--muted)">字号</span><input id="mLS" type="range" min="0" max="120" step="2" value="${m.labelSize||0}" style="flex:1;" /><span id="mLSV" class="mono" style="width:36px;text-align:right;">${m.labelSize>0?m.labelSize:'自动'}</span></div>
-          <div class="row"><span style="color:var(--muted)">旋转</span><input id="mLR" type="range" min="-180" max="180" value="${m.labelRotation||0}" style="flex:1;" /><input id="mLRNum" type="number" min="-180" max="180" step="1" value="${m.labelRotation||0}" class="mono" style="width:48px;text-align:right;padding:2px 4px;" title="支持手动输入或鼠标滚轮调节 (Shift+滚轮±15°)" /><span style="color:var(--muted);font-size:11px;">°</span><button id="mLRReset" class="mini-btn" style="padding:2px 6px;" title="复位为 0°">复位</button></div>
+          <div class="row"><span style="color:var(--muted)">旋转</span><input id="mLR" type="range" min="-180" max="180" value="${m.labelRotation||0}" style="flex:1;min-width:0;" /><input id="mLRNum" type="number" min="-180" max="180" step="1" value="${m.labelRotation||0}" class="mono" style="width:44px;text-align:right;padding:2px 4px;" title="支持手动输入或鼠标滚轮调节 (Shift+滚轮±15°)" /><span style="color:var(--muted);font-size:11px;">°</span><button id="mLRReset" class="mini-btn" style="width:24px;padding:0;" title="复位为 0°">${ICO.reset}</button></div>
           <div class="grid5" style="margin-bottom:6px;">${[-90,-45,0,45,90].map(d=>`<button data-mr="${d}" class="mr-btn mini-btn mono ${(m.labelRotation||0)===d?'active':''}">${d}°</button>`).join('')}</div>
           <div class="grid2"><label class="field"><span>X偏</span><input id="mOX" type="range" min="${-Math.round(b.w/2)}" max="${Math.round(b.w/2)}" value="${m.labelOffsetX||0}" style="width:74px;" /></label><label class="field"><span>Y偏</span><input id="mOY" type="range" min="${-Math.round(b.h/2)}" max="${Math.round(b.h/2)}" value="${m.labelOffsetY||0}" style="width:74px;" /></label></div>
         </div>
         <div class="insp-sec">
-          <div class="insp-title"><span>描边</span><input id="mSE" type="checkbox" ${m.strokeEnabled?'checked':''} /></div>
-          <div class="row"><span style="color:var(--muted)">颜色</span><input id="mCol" type="color" value="${m.strokeColor}" style="width:28px;height:20px;border:none;background:transparent;" /></div>
-          <div class="row"><span style="color:var(--muted)">线宽</span><input id="mSW" type="range" min="1" max="16" value="${m.strokeWidth}" style="flex:1;" /><span id="mSWV" class="mono" style="width:32px;text-align:right;">${m.strokeWidth}px</span></div>
+          <div class="insp-title"><span>外描边</span><input id="mSE" type="checkbox" ${m.strokeEnabled?'checked':''} /></div>
+          <div class="row">
+            <div class="swatch-bar">${BORDER_SWATCHES.map(hex=>`<button data-mcol="${hex}" class="mcol-sw swatch-dot ${(m.strokeColor||'').toLowerCase()===hex?'active':''}" style="background:${hex};" title="${hex}"></button>`).join('')}</div>
+            <input id="mCol" type="color" value="${m.strokeColor||s.borderColor||'#ffffff'}" style="width:24px;height:20px;border:none;background:transparent;padding:0;" title="自定义描边色" />
+          </div>
+          <div class="row"><span style="color:var(--muted)">线宽</span><input id="mSW" type="range" min="1" max="16" value="${m.strokeWidth??2}" style="flex:1;min-width:0;" /><span id="mSWV" class="mono" style="width:32px;text-align:right;">${m.strokeWidth??2}px</span></div>
           <div class="row"><label style="display:flex;gap:4px;cursor:pointer;"><input id="mDash" type="checkbox" ${m.strokeDash?'checked':''}/><span>虚线</span></label><label style="display:flex;gap:4px;cursor:pointer;"><input id="mHatch" type="checkbox" ${m.hatchFill?'checked':''}/><span>斜纹</span></label></div>
         </div>`;
       const wireAngle = (rId, nId, rstId, btnSel, attr, minV, maxV, applyFn) => {
@@ -2091,7 +2141,8 @@
       document.getElementById('mOX').addEventListener('input',e=>{m.labelOffsetX=Number(e.target.value);draw();});
       document.getElementById('mOY').addEventListener('input',e=>{m.labelOffsetY=Number(e.target.value);draw();});
       document.getElementById('mSE').addEventListener('change',e=>{m.strokeEnabled=e.target.checked;draw();});
-      document.getElementById('mCol').addEventListener('input',e=>{m.strokeColor=e.target.value;renderTree();draw();});
+      document.getElementById('mCol').addEventListener('input',e=>{m.strokeColor=e.target.value;inspectorBody.querySelectorAll('.mcol-sw').forEach(b=>b.classList.toggle('active',b.dataset.mcol===m.strokeColor.toLowerCase()));renderTree();draw();});
+      inspectorBody.querySelectorAll('.mcol-sw').forEach(b=>b.addEventListener('click',()=>{pushUndo();m.strokeColor=b.dataset.mcol;document.getElementById('mCol').value=m.strokeColor;inspectorBody.querySelectorAll('.mcol-sw').forEach(x=>x.classList.toggle('active',x===b));renderTree();draw();}));
       document.getElementById('mSW').addEventListener('input',e=>{m.strokeWidth=Number(e.target.value);document.getElementById('mSWV').textContent=`${m.strokeWidth}px`;draw();});
       document.getElementById('mDash').addEventListener('change',e=>{m.strokeDash=e.target.checked;draw();});
       document.getElementById('mHatch').addEventListener('change',e=>{m.hatchFill=e.target.checked;draw();});
@@ -2103,7 +2154,9 @@
       if (!s) { state.selection = { type: 'none' }; return renderInspector(); }
       const col = computeScreenColors(sIdx), phys = getScreenPhysical(s);
       const pxCount = s.w * s.h, ports = Math.max(1, Math.ceil(pxCount / 650000));
-      const curLabelOp = s.labelOpacity ?? state.labelOpacity ?? 100;
+      const curLabelOp = s.labelOpacity ?? state.labelOpacity ?? 85;
+      const curBorderCol = (s.borderColor || '#ffffff').toLowerCase();
+      const curBorderW = s.borderWidth ?? 2;
       inspectorTitle.textContent = '屏幕属性'; inspectorBadge.textContent = `${s.w}×${s.h}`;
       inspectorBody.innerHTML = `
         <div class="insp-sec">
@@ -2115,24 +2168,33 @@
             <label class="field"><span class="scrub-lbl" data-scrub="w">W</span><input id="sW" type="number" min="64" value="${s.w}" class="mono" /></label>
             <label class="field"><span class="scrub-lbl" data-scrub="h">H</span><input id="sH" type="number" min="64" value="${s.h}" class="mono" /></label>
           </div>
-          <div class="row"><span style="color:var(--muted)">屏幕旋转</span><input id="sRot" type="range" min="-180" max="360" value="${s.rotation||0}" style="flex:1;" /><input id="sRotNum" type="number" min="-180" max="360" step="1" value="${s.rotation||0}" class="mono" style="width:48px;text-align:right;padding:2px 4px;" title="支持手动输入或鼠标滚轮调节 (Shift+滚轮±15°)" /><span style="color:var(--muted);font-size:11px;">°</span><button id="sRotReset" class="mini-btn" style="padding:2px 6px;" title="复位为 0°">复位</button></div>
+          <div class="row"><span style="color:var(--muted)">旋转</span><input id="sRot" type="range" min="-180" max="360" value="${s.rotation||0}" style="flex:1;min-width:0;" /><input id="sRotNum" type="number" min="-180" max="360" step="1" value="${s.rotation||0}" class="mono" style="width:44px;text-align:right;padding:2px 4px;" title="支持手动输入或鼠标滚轮调节 (Shift+滚轮±15°)" /><span style="color:var(--muted);font-size:11px;">°</span><button id="sRotReset" class="mini-btn" style="width:24px;padding:0;" title="复位为 0°">${ICO.reset}</button></div>
           <div class="grid4">${[0,90,180,270].map(d=>`<button data-rot="${d}" class="rot-btn mini-btn mono ${(s.rotation||0)===d?'active':''}">${d}°</button>`).join('')}</div>
         </div>
 
         <div class="insp-sec">
-          <div class="insp-title">标签设置</div>
+          <div class="insp-title"><span>标签设置</span><label style="display:flex;align-items:center;gap:4px;cursor:pointer;font-weight:500;text-transform:none;color:var(--fg);" title="开启后调节透明度、字号、旋转自动同步全部屏幕"><input id="chkSyncLbl" type="checkbox" ${state.syncLabelProps?'checked':''}/><span>同步</span></label></div>
           <div class="row"><label style="display:flex;gap:5px;cursor:pointer;"><input id="sSC" type="checkbox" ${s.showCoords!==false?'checked':''}/><span>显示坐标</span></label><label style="display:flex;gap:5px;cursor:pointer;"><input id="sSP" type="checkbox" ${s.showPhysicalSize!==false?'checked':''}/><span>实际尺寸</span></label></div>
           <div class="row"><span id="sPhysV" class="mono" style="color:var(--accent-line);">${phys.text}</span><select id="sPU" class="mono" style="width:54px;"><option value="M" ${(s.physUnit||'M')==='M'?'selected':''}>M</option><option value="CM" ${s.physUnit==='CM'?'selected':''}>CM</option><option value="MM" ${s.physUnit==='MM'?'selected':''}>MM</option></select></div>
-          <div class="row"><span style="color:var(--muted)">字号</span><input id="sLS" type="range" min="0" max="140" step="2" value="${s.labelSize||0}" style="flex:1;" /><span id="sLSV" class="mono" style="width:36px;text-align:right;">${s.labelSize>0?s.labelSize:'自动'}</span></div>
-          <div class="row"><span style="color:var(--muted)">透明度</span><input id="sLOp" type="range" min="0" max="100" step="1" value="${curLabelOp}" style="flex:1;" /><span id="sLOpV" class="mono" style="width:34px;text-align:right;">${curLabelOp}%</span><button id="btnLOpAll" class="mini-btn" style="padding:2px 6px;" title="将当前透明度同步到全部屏幕">同步全部</button></div>
-          <div class="row"><span style="color:var(--muted)">文字旋转</span><input id="sLR" type="range" min="-180" max="180" value="${s.labelRotation||0}" style="flex:1;" /><input id="sLRNum" type="number" min="-180" max="180" step="1" value="${s.labelRotation||0}" class="mono" style="width:48px;text-align:right;padding:2px 4px;" title="支持手动输入或鼠标滚轮调节 (Shift+滚轮±15°)" /><span style="color:var(--muted);font-size:11px;">°</span><button id="sLRReset" class="mini-btn" style="padding:2px 6px;" title="复位为 0°">复位</button></div>
+          <div class="row"><span style="color:var(--muted)">字号</span><input id="sLS" type="range" min="0" max="140" step="2" value="${s.labelSize||0}" style="flex:1;min-width:0;" /><span id="sLSV" class="mono" style="width:34px;text-align:right;">${s.labelSize>0?s.labelSize:'自动'}</span></div>
+          <div class="row"><span style="color:var(--muted)">透明</span><input id="sLOp" type="range" min="0" max="100" step="1" value="${curLabelOp}" style="flex:1;min-width:0;" /><span id="sLOpV" class="mono" style="width:34px;text-align:right;">${curLabelOp}%</span></div>
+          <div class="row"><span style="color:var(--muted)">旋转</span><input id="sLR" type="range" min="-180" max="180" value="${s.labelRotation||0}" style="flex:1;min-width:0;" /><input id="sLRNum" type="number" min="-180" max="180" step="1" value="${s.labelRotation||0}" class="mono" style="width:44px;text-align:right;padding:2px 4px;" title="支持手动输入或鼠标滚轮调节 (Shift+滚轮±15°)" /><span style="color:var(--muted);font-size:11px;">°</span><button id="sLRReset" class="mini-btn" style="width:24px;padding:0;" title="复位为 0°">${ICO.reset}</button></div>
           <div class="grid5">${[-90,-45,0,45,90].map(d=>`<button data-lr="${d}" class="lr-btn mini-btn mono ${(s.labelRotation||0)===d?'active':''}">${d}°</button>`).join('')}</div>
         </div>
 
         <div class="insp-sec">
+          <div class="insp-title"><span>屏幕描边</span><button id="btnSyncMaskCol" class="mini-btn" style="height:19px;font-size:10px;padding:0 6px;" title="将当前描边色与线宽同步到该屏幕下的所有 Mask">同步Mask</button></div>
+          <div class="row">
+            <div class="swatch-bar">${BORDER_SWATCHES.map(hex=>`<button data-bcol="${hex}" class="bcol-sw swatch-dot ${curBorderCol===hex?'active':''}" style="background:${hex};" title="${hex}"></button>`).join('')}</div>
+            <input id="sBCol" type="color" value="${curBorderCol}" style="width:24px;height:20px;border:none;background:transparent;padding:0;" title="自定义描边色" />
+          </div>
+          <div class="row"><span style="color:var(--muted)">线宽</span><input id="sBW" type="range" min="1" max="12" step="1" value="${curBorderW}" style="flex:1;min-width:0;" /><span id="sBWV" class="mono" style="width:32px;text-align:right;">${curBorderW}px</span></div>
+        </div>
+
+        <div class="insp-sec">
           <div class="insp-title">辅助线粗细</div>
-          <div class="row"><span style="color:var(--muted)">对角线</span><input id="sDW" type="range" min="0" max="12" step="0.5" value="${s.diagWidth??2}" style="flex:1;" /><span id="sDWV" class="mono" style="width:34px;text-align:right;">${s.diagWidth??2}px</span></div>
-          <div class="row"><span style="color:var(--muted)">正圆</span><input id="sCW" type="range" min="0" max="12" step="0.5" value="${s.circleWidth??2}" style="flex:1;" /><span id="sCWV" class="mono" style="width:34px;text-align:right;">${s.circleWidth??2}px</span></div>
+          <div class="row"><span style="color:var(--muted)">对角线</span><input id="sDW" type="range" min="0" max="12" step="0.5" value="${s.diagWidth??2}" style="flex:1;min-width:0;" /><span id="sDWV" class="mono" style="width:34px;text-align:right;">${s.diagWidth??2}px</span></div>
+          <div class="row"><span style="color:var(--muted)">正圆</span><input id="sCW" type="range" min="0" max="12" step="0.5" value="${s.circleWidth??2}" style="flex:1;min-width:0;" /><span id="sCWV" class="mono" style="width:34px;text-align:right;">${s.circleWidth??2}px</span></div>
         </div>
 
         <div class="insp-sec">
@@ -2144,7 +2206,7 @@
             <label class="field"><span>箱高cm</span><input id="sCPH" type="number" min="5" value="${s.cabPhysH||50}" class="mono" /></label>
           </div>
           <div class="row"><label style="display:flex;gap:5px;cursor:pointer;"><input id="sCL" type="checkbox" ${s.cabLabelShow!==false?'checked':''}/><span>网格标识</span></label><select id="sCF" style="width:78px;"><option value="alpha" ${(s.cabLabelFmt||'alpha')==='alpha'?'selected':''}>A1, B2</option><option value="rc" ${s.cabLabelFmt==='rc'?'selected':''}>1-1</option><option value="seq" ${s.cabLabelFmt==='seq'?'selected':''}>01, 02</option></select></div>
-          <div class="row"><span style="color:var(--muted)">标识字号</span><input id="sCS" type="range" min="0" max="72" step="2" value="${s.cabLabelSize||0}" style="flex:1;" /><span id="sCSV" class="mono" style="width:36px;text-align:right;">${s.cabLabelSize>0?s.cabLabelSize:'自动'}</span></div>
+          <div class="row"><span style="color:var(--muted)">字号</span><input id="sCS" type="range" min="0" max="72" step="2" value="${s.cabLabelSize||0}" style="flex:1;min-width:0;" /><span id="sCSV" class="mono" style="width:34px;text-align:right;">${s.cabLabelSize>0?s.cabLabelSize:'自动'}</span></div>
         </div>
 
         <div class="insp-sec">
@@ -2175,19 +2237,40 @@
       document.getElementById('sName').addEventListener('input', e => { s.name = e.target.value; renderTree(); draw(); });
       [['sX','x'],['sY','y'],['sW','w'],['sH','h'],['sCabW','cabW'],['sCabH','cabH'],['sCPW','cabPhysW'],['sCPH','cabPhysH']].forEach(([id,k])=>document.getElementById(id).addEventListener('input',e=>{s[k]=Number(e.target.value)||0;refreshPhys();renderTree();updateStatusTelemetry();draw();}));
       wireAngle('sRot', 'sRotNum', 'sRotReset', '.rot-btn', 'rot', -180, 360, v => { s.rotation = v; updateStatusTelemetry(); draw(); });
-      document.getElementById('sSC').addEventListener('change', e => { s.showCoords = e.target.checked; draw(); });
-      document.getElementById('sSP').addEventListener('change', e => { s.showPhysicalSize = e.target.checked; draw(); });
-      document.getElementById('sPU').addEventListener('change', e => { s.physUnit = e.target.value; refreshPhys(); draw(); });
-      document.getElementById('sLS').addEventListener('input', e => { s.labelSize = Number(e.target.value); document.getElementById('sLSV').textContent = s.labelSize>0?s.labelSize:'自动'; draw(); });
-      document.getElementById('sLOp').addEventListener('input', e => { s.labelOpacity = Number(e.target.value); document.getElementById('sLOpV').textContent = `${s.labelOpacity}%`; draw(); });
-      document.getElementById('btnLOpAll').addEventListener('click', () => {
-        pushUndo();
-        const op = s.labelOpacity ?? state.labelOpacity ?? 100;
-        state.labelOpacity = op;
-        state.screens.forEach(sc => { sc.labelOpacity = op; });
-        draw(); showToast(`已将标签透明度 ${op}% 同步到全部屏幕`);
+      document.getElementById('chkSyncLbl').addEventListener('change', e => { state.syncLabelProps = e.target.checked; });
+      document.getElementById('sSC').addEventListener('change', e => { s.showCoords = e.target.checked; if (state.syncLabelProps) state.screens.forEach(sc => sc.showCoords = s.showCoords); draw(); });
+      document.getElementById('sSP').addEventListener('change', e => { s.showPhysicalSize = e.target.checked; if (state.syncLabelProps) state.screens.forEach(sc => sc.showPhysicalSize = s.showPhysicalSize); draw(); });
+      document.getElementById('sPU').addEventListener('change', e => { s.physUnit = e.target.value; if (state.syncLabelProps) state.screens.forEach(sc => sc.physUnit = s.physUnit); refreshPhys(); draw(); });
+      document.getElementById('sLS').addEventListener('input', e => {
+        s.labelSize = Number(e.target.value);
+        if (state.syncLabelProps) state.screens.forEach(sc => sc.labelSize = s.labelSize);
+        document.getElementById('sLSV').textContent = s.labelSize>0?s.labelSize:'自动'; draw();
       });
-      wireAngle('sLR', 'sLRNum', 'sLRReset', '.lr-btn', 'lr', -180, 180, v => { s.labelRotation = v; draw(); });
+      document.getElementById('sLOp').addEventListener('input', e => {
+        s.labelOpacity = Number(e.target.value);
+        if (state.syncLabelProps) { state.labelOpacity = s.labelOpacity; state.screens.forEach(sc => sc.labelOpacity = s.labelOpacity); }
+        document.getElementById('sLOpV').textContent = `${s.labelOpacity}%`; draw();
+      });
+      wireAngle('sLR', 'sLRNum', 'sLRReset', '.lr-btn', 'lr', -180, 180, v => {
+        s.labelRotation = v;
+        if (state.syncLabelProps) state.screens.forEach(sc => sc.labelRotation = v);
+        draw();
+      });
+      const applyBorderColor = (hex) => {
+        s.borderColor = hex;
+        document.getElementById('sBCol').value = hex;
+        inspectorBody.querySelectorAll('.bcol-sw').forEach(b => b.classList.toggle('active', b.dataset.bcol === hex.toLowerCase()));
+        draw();
+      };
+      document.getElementById('sBCol').addEventListener('input', e => applyBorderColor(e.target.value));
+      inspectorBody.querySelectorAll('.bcol-sw').forEach(b => b.addEventListener('click', () => { pushUndo(); applyBorderColor(b.dataset.bcol); }));
+      document.getElementById('sBW').addEventListener('input', e => { s.borderWidth = Number(e.target.value); document.getElementById('sBWV').textContent = `${s.borderWidth}px`; draw(); });
+      document.getElementById('btnSyncMaskCol').addEventListener('click', () => {
+        pushUndo();
+        const colHex = s.borderColor || '#ffffff', bw = s.borderWidth ?? 2;
+        s.masks.forEach(mk => { mk.strokeColor = colHex; mk.strokeWidth = bw; });
+        renderTree(); draw(); showToast(`已同步 ${s.masks.length} 个 Mask 描边`);
+      });
       document.getElementById('sDW').addEventListener('input', e => { s.diagWidth = Number(e.target.value); document.getElementById('sDWV').textContent = `${s.diagWidth}px`; draw(); });
       document.getElementById('sCW').addEventListener('input', e => { s.circleWidth = Number(e.target.value); document.getElementById('sCWV').textContent = `${s.circleWidth}px`; draw(); });
       document.getElementById('sCL').addEventListener('change', e => { s.cabLabelShow = e.target.checked; draw(); });
@@ -2217,7 +2300,7 @@
         <div class="insp-title">显示元素</div>
         <label class="row" style="cursor:pointer;"><span>箱体网格</span><input id="gG" type="checkbox" ${state.showCabinetGrid?'checked':''}/></label>
         <label class="row" style="cursor:pointer;"><span>网格标识</span><input id="gCL" type="checkbox" ${state.showCabinetLabels?'checked':''}/></label>
-        <label class="row" style="cursor:pointer;"><span>1px 四边彩框</span><input id="gR" type="checkbox" ${state.showRgb1px?'checked':''}/></label>
+        <label class="row" style="cursor:pointer;"><span>屏幕描边</span><input id="gR" type="checkbox" ${state.showRgb1px?'checked':''}/></label>
         <label class="row" style="cursor:pointer;"><span>正圆与对角线</span><input id="gD" type="checkbox" ${state.showCircleDiag?'checked':''}/></label>
         <label class="row" style="cursor:pointer;"><span>底部 ColorBar</span><input id="gB" type="checkbox" ${state.showColorBars?'checked':''}/></label>
         <label class="row" style="cursor:pointer;"><span>屏幕标签</span><input id="gI" type="checkbox" ${state.showScreenInfo?'checked':''}/></label>
@@ -2422,18 +2505,25 @@
     currentProjectPath = null; state.projectName = '未命名工程.starmap'; state.dirty = false; updateTitleBar(); renderTree(); renderInspector(); updateStatusTelemetry(); fitView();
   }
 
-  async function requestWindowClose() {
-    if (window.starmapNative && window.starmapNative.confirmClose) {
-      if (state.dirty) {
-        const choice = await window.starmapNative.askUnsavedClose(state.projectName);
-        if (choice === 'cancel') return;
-        if (choice === 'save') { const ok = await saveStarMapProject(false); if (!ok) return; }
-      }
-      window.starmapNative.confirmClose();
-    } else if (!state.dirty || confirm('当前工程尚未保存，确定关闭？')) {
-      window.close();
-    }
+  const closeConfirmModal = document.getElementById('closeConfirmModal');
+  const closeConfirmDesc = document.getElementById('closeConfirmDesc');
+  function performFinalClose() {
+    if (window.starmapNative && window.starmapNative.confirmClose) window.starmapNative.confirmClose();
+    else window.close();
   }
+  function requestWindowClose() {
+    if (!state.dirty) { performFinalClose(); return; }
+    closeConfirmDesc.textContent = `当前工程「${state.projectName}」有未保存的修改，是否先保存再退出软件？`;
+    closeConfirmModal.classList.remove('hidden');
+  }
+  document.getElementById('btnCloseCancel').addEventListener('click', () => closeConfirmModal.classList.add('hidden'));
+  document.getElementById('btnCloseDiscard').addEventListener('click', () => { closeConfirmModal.classList.add('hidden'); performFinalClose(); });
+  document.getElementById('btnCloseSaveQuit').addEventListener('click', async () => {
+    closeConfirmModal.classList.add('hidden');
+    const ok = await saveStarMapProject(false);
+    if (ok) performFinalClose();
+  });
+  closeConfirmModal.addEventListener('click', (e) => { if (e.target === closeConfirmModal) closeConfirmModal.classList.add('hidden'); });
   if (window.starmapNative && window.starmapNative.onRequestClose) {
     window.starmapNative.onRequestClose(() => requestWindowClose());
   }
@@ -2621,7 +2711,7 @@
   
   document.getElementById('btnAddMaskQuick').addEventListener('click', () => {
     const s = getScreen(state.selection.screenId) || state.screens[0]; if (!s) { showToast('请先添加屏幕'); return; }
-    pushUndo(); const m = { id:nextId('msk'), name:`Mask ${String(s.masks.length+1).padStart(2,'0')}`, mode:'subtract', shape:'rect', x:s.x+s.cabW*2, y:s.y+s.cabH*2, w:s.cabW*4, h:s.cabH*4, opacity:90, strokeEnabled:true, strokeColor:'#ef4444', strokeWidth:4, strokeDash:false, hatchFill:true, showName:true, showSize:false, showCoords:false, labelSize:0, labelOffsetX:0, labelOffsetY:0, labelRotation:0, labelColor:'#ffffff', visible:true, locked:false };
+    pushUndo(); const m = { id:nextId('msk'), name:`Mask ${String(s.masks.length+1).padStart(2,'0')}`, mode:'subtract', shape:'rect', x:s.x+s.cabW*2, y:s.y+s.cabH*2, w:s.cabW*4, h:s.cabH*4, opacity:90, strokeEnabled:true, strokeColor:s.borderColor||'#ffffff', strokeWidth:s.borderWidth??2, strokeDash:false, hatchFill:false, showName:true, showSize:false, showCoords:false, labelSize:0, labelOffsetX:0, labelOffsetY:0, labelRotation:0, labelColor:'#ffffff', visible:true, locked:false };
     s.masks.push(m); s.expanded = true; state.selection = { type:'mask', screenId:s.id, maskId:m.id, vertexIdx:-1 }; renderTree(); renderInspector(); draw();
   });
 
