@@ -6,7 +6,7 @@ directories:
 extraMetadata:
   name: svp-starmap-studio
   productName: SVP StarMap Studio
-  version: 1.1.0
+  version: 1.2.0
   description: SVP StarMap Studio — Professional LED & Projection Pixel Map & Output Slice Studio
   main: dist-electron/starmap-main.js
 files:
@@ -23,7 +23,7 @@ fileAssociations:
     role: Editor
 win:
   icon: assets/starmap-icon.ico
-  artifactName: SVP-StarMap-Studio-1.1.0-Windows-x64-Setup.${ext}
+  artifactName: SVP-StarMap-Studio-1.2.0-Windows-x64-Setup.${ext}
   target:
     - target: nsis
       arch:

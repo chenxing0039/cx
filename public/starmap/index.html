@@ -234,11 +234,19 @@
           <span style="color:var(--muted)">标签</span>
           <select id="selLabelStyle">
             <option value="stacked_pill">预设 1</option>
-            <option value="trapezoid_duo">预设 2</option>
-            <option value="hex_duo">预设 3</option>
-            <option value="minimal">预设 4</option>
-            <option value="hud">预设 5</option>
-            <option value="target">预设 6</option>
+            <option value="pill_capsule">预设 2</option>
+            <option value="chamfer_tech">预设 3</option>
+            <option value="split_grid">预设 4</option>
+            <option value="frosted_card">预设 5</option>
+            <option value="editorial_offset">预设 6</option>
+            <option value="cinema_slate">预设 7</option>
+            <option value="swiss_white">预设 8</option>
+            <option value="obsidian_double">预设 9</option>
+            <option value="diagonal_tag">预设 10</option>
+            <option value="vernier_scale">预设 11</option>
+            <option value="minimal">预设 12</option>
+            <option value="hud">预设 13</option>
+            <option value="target">预设 14</option>
           </select>
         </div>
 
@@ -474,6 +482,7 @@
     renderMode: 'standard', // standard | wireframe | solid_red | solid_green | solid_blue | solid_white | solid_gray
     schemeId: 'p2', customScheme: null, vibrancy: 'balanced', symmetricColors: true,
     labelStyle: 'stacked_pill',
+    labelOpacity: 100,
     transparentExport: false,
     showCabinetGrid: true, showCabinetLabels: true, showRgb1px: true, showCircleDiag: true, showColorBars: false, showScreenInfo: true,
     tool: 'select',
@@ -598,7 +607,7 @@
   // Undo / Redo / Clipboard
   const undoStack = [], redoStack = [];
   let clipboardItem = null;
-  function captureSnapshot() { return JSON.stringify({ screens: state.screens, proj: state.proj, slices: state.slices, feedCount: state.feedCount, feedW: state.feedW, feedH: state.feedH, schemeId: state.schemeId, customScheme: state.customScheme, vibrancy: state.vibrancy, symmetricColors: state.symmetricColors, labelStyle: state.labelStyle, renderMode: state.renderMode }); }
+  function captureSnapshot() { return JSON.stringify({ screens: state.screens, proj: state.proj, slices: state.slices, feedCount: state.feedCount, feedW: state.feedW, feedH: state.feedH, schemeId: state.schemeId, customScheme: state.customScheme, vibrancy: state.vibrancy, symmetricColors: state.symmetricColors, labelStyle: state.labelStyle, labelOpacity: state.labelOpacity, renderMode: state.renderMode }); }
   function pushUndo() { undoStack.push(captureSnapshot()); if (undoStack.length > 40) undoStack.shift(); redoStack.length = 0; markDirty(); }
   function applySnapshot(json) { Object.assign(state, JSON.parse(json)); selLabelStyle.value = state.labelStyle; selRenderMode.value = state.renderMode; chkSymmetric.checked = state.symmetricColors; feedSourceDirty = true; renderTree(); renderPaletteUI(); renderProjSummary(); renderFeedList(); renderInspector(); updateStatusTelemetry(); draw(); }
   function doUndo() { if (!undoStack.length) return; redoStack.push(captureSnapshot()); applySnapshot(undoStack.pop()); showToast('已撤销'); }
@@ -725,79 +734,515 @@
     c.restore();
   }
 
-  // ===================== 6 UNIFIED LABEL STYLES =====================
+  // ===================== 14 UNIFIED LABEL STYLES (WITH OPACITY & DYNAMIC FIT) =====================
   function drawScreenNameplate(c, s, col, pixelScale) {
+    const alpha = Math.max(0, Math.min(1, (s.labelOpacity ?? state.labelOpacity ?? 100) / 100));
+    if (alpha <= 0) return;
+
     const cx = s.x + s.w / 2, cy = s.y + s.h / 2, minDim = Math.min(s.w, s.h);
     const titleFs = (s.labelSize && s.labelSize > 0) ? s.labelSize : Math.max(20, Math.min(68, minDim * 0.06));
-    const resFs = Math.max(12, titleFs * 0.58), subFs = Math.max(11, titleFs * 0.44), style = state.labelStyle;
+    const resFs = Math.max(12, titleFs * 0.54), subFs = Math.max(11, titleFs * 0.44);
+    let style = state.labelStyle;
+    if (style === 'trapezoid_duo' || style === 'hex_duo') style = 'pill_capsule';
+
     const whText = `W ${s.w}px   H ${s.h}px`, xyText = `X ${s.x}px   Y ${s.y}px`, physText = getScreenPhysical(s).text;
     const subLines = [];
     if (s.showPhysicalSize !== false) subLines.push(physText);
     if (s.showCoords !== false) subLines.push(xyText);
+    const allSpecLines = [whText, ...subLines];
 
-    c.save(); c.translate(cx, cy);
+    const measureMax = (tFont, sFont, lines) => {
+      c.font = tFont;
+      let maxW = c.measureText(s.name).width;
+      c.font = sFont;
+      for (const ln of lines) maxW = Math.max(maxW, c.measureText(ln).width);
+      return maxW;
+    };
+
+    c.save();
+    c.globalAlpha *= alpha;
+    c.translate(cx, cy);
     if (s.labelRotation) c.rotate((s.labelRotation * Math.PI) / 180);
 
+    // 预设 1: 堆叠圆角块 (stacked_pill)
     if (style === 'stacked_pill') {
       const tFs = titleFs * 1.04, pFs = resFs * 0.96, padX = tFs * 0.65, gap = tFs * 0.24;
       c.font = `700 ${tFs}px system-ui, sans-serif`;
-      const nameW = Math.min(s.w * 0.85, Math.max(tFs * 4.2, c.measureText(s.name).width + padX * 2)), nameH = tFs * 1.62;
+      const nameW = Math.min(s.w * 0.88, Math.max(tFs * 4.2, c.measureText(s.name).width + padX * 2)), nameH = tFs * 1.62;
       c.font = `700 ${pFs}px ui-monospace, system-ui, sans-serif`;
-      const pillRows = [whText, ...subLines], pillH = pFs * 1.66, totalH = nameH + pillRows.length * (gap + pillH);
+      const pillH = pFs * 1.66, totalH = nameH + allSpecLines.length * (gap + pillH);
       let curY = -totalH / 2, rad = Math.max(6, tFs * 0.18);
-      c.fillStyle = 'rgba(18, 20, 30, 0.9)'; c.beginPath(); c.roundRect(-nameW/2, curY, nameW, nameH, rad); c.fill();
+      c.fillStyle = 'rgba(18, 20, 30, 0.9)'; c.beginPath(); c.roundRect(-nameW / 2, curY, nameW, nameH, rad); c.fill();
       c.fillStyle = '#ffffff'; c.font = `700 ${tFs}px system-ui, sans-serif`; c.textAlign = 'center'; c.textBaseline = 'middle';
-      c.fillText(s.name, 0, curY + nameH/2 + 1); curY += nameH + gap;
+      c.fillText(s.name, 0, curY + nameH / 2 + 1); curY += nameH + gap;
       c.font = `700 ${pFs}px ui-monospace, system-ui, sans-serif`;
-      pillRows.forEach(txt => { const pw = Math.min(s.w * 0.88, c.measureText(txt).width + padX * 1.6); c.fillStyle = 'rgba(255,255,255,0.86)'; c.beginPath(); c.roundRect(-pw/2, curY, pw, pillH, rad); c.fill(); c.fillStyle = '#0f172a'; c.fillText(txt, 0, curY + pillH/2 + 1); curY += pillH + gap; });
+      allSpecLines.forEach(txt => {
+        const pw = Math.min(s.w * 0.9, c.measureText(txt).width + padX * 1.6);
+        c.fillStyle = 'rgba(255,255,255,0.88)'; c.beginPath(); c.roundRect(-pw / 2, curY, pw, pillH, rad); c.fill();
+        c.fillStyle = '#0f172a'; c.fillText(txt, 0, curY + pillH / 2 + 1); curY += pillH + gap;
+      });
       c.restore(); return;
     }
-    if (style === 'trapezoid_duo' || style === 'hex_duo') {
-      const isHex = style === 'hex_duo', tFs = titleFs * 1.12, rFs = resFs * 0.96, mFs = subFs * 0.86;
+
+    // 预设 2: 药丸胶囊 (pill_capsule — 新风格 A)
+    if (style === 'pill_capsule') {
+      const tFs = titleFs * 1.02, pFs = resFs * 0.94, gap = tFs * 0.26;
+      const nameH = tFs * 1.66, pillH = pFs * 1.72;
       c.font = `800 ${tFs}px system-ui, sans-serif`;
-      const topH = tFs * 1.82, botLines = [whText, ...subLines], botH = rFs * 1.5 + (botLines.length-1)*(mFs*1.38) + rFs*0.55;
-      const topW = Math.min(s.w*0.86, Math.max(topH*3.8, c.measureText(s.name).width + tFs*2.2)), botBaseW = isHex ? topW : topW*0.78;
-      const slant = topH*0.42, botSlant = botH*(isHex?0.34:0.28), seamY = (topH - botH)*0.14;
-      const gTop = c.createLinearGradient(0, seamY-topH, 0, seamY); gTop.addColorStop(0,'rgba(68,68,76,0.85)'); gTop.addColorStop(1,'rgba(18,18,22,0.92)');
-      c.fillStyle = gTop; c.beginPath(); c.moveTo(-topW/2+slant,seamY-topH); c.lineTo(topW/2-slant,seamY-topH); c.lineTo(topW/2,seamY); c.lineTo(-topW/2,seamY); c.closePath(); c.fill();
-      const gBot = c.createLinearGradient(0, seamY, 0, seamY+botH); gBot.addColorStop(0,'rgba(240,242,246,0.88)'); gBot.addColorStop(1,'rgba(150,154,164,0.88)');
-      c.fillStyle = gBot; c.beginPath(); c.moveTo(-botBaseW/2,seamY); c.lineTo(botBaseW/2,seamY); c.lineTo(botBaseW/2-botSlant,seamY+botH); c.lineTo(-botBaseW/2+botSlant,seamY+botH); c.closePath(); c.fill();
-      c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillStyle = '#ffffff'; c.font = `800 ${tFs}px system-ui, sans-serif`; c.fillText(s.name, 0, seamY - topH*0.48);
-      let ly = seamY + rFs*0.95; c.fillStyle = '#09090b'; c.font = `800 ${rFs}px ui-monospace, system-ui, sans-serif`; c.fillText(whText, 0, ly);
-      c.font = `700 ${mFs}px ui-monospace, system-ui, sans-serif`; c.fillStyle = '#1e293b'; subLines.forEach(ln => { ly += mFs*1.42; c.fillText(ln, 0, ly); });
+      const nameW = Math.min(s.w * 0.88, Math.max(nameH * 2.6, c.measureText(s.name).width + nameH * 1.15));
+      c.font = `700 ${pFs}px ui-monospace, system-ui, sans-serif`;
+      const totalH = nameH + allSpecLines.length * (gap + pillH);
+      let curY = -totalH / 2;
+      c.shadowColor = 'rgba(0,0,0,0.42)'; c.shadowBlur = Math.max(6, tFs * 0.25); c.shadowOffsetY = Math.max(2, tFs * 0.08);
+      c.fillStyle = 'rgba(17, 20, 28, 0.94)';
+      c.beginPath(); c.roundRect(-nameW / 2, curY, nameW, nameH, nameH / 2); c.fill();
+      c.shadowBlur = 0; c.shadowOffsetY = 0;
+      c.strokeStyle = 'rgba(255,255,255,0.22)'; c.lineWidth = Math.max(1.2, 1.5 / pixelScale);
+      c.stroke();
+      c.fillStyle = '#ffffff'; c.font = `800 ${tFs}px system-ui, sans-serif`; c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillText(s.name, 0, curY + nameH / 2 + 0.5);
+      curY += nameH + gap;
+      c.font = `700 ${pFs}px ui-monospace, system-ui, sans-serif`;
+      allSpecLines.forEach(txt => {
+        const pw = Math.min(s.w * 0.9, Math.max(pillH * 3.2, c.measureText(txt).width + pillH * 1.25));
+        c.fillStyle = 'rgba(248, 250, 252, 0.93)';
+        c.beginPath(); c.roundRect(-pw / 2, curY, pw, pillH, pillH / 2); c.fill();
+        c.strokeStyle = 'rgba(15, 23, 42, 0.16)'; c.lineWidth = Math.max(1, 1.2 / pixelScale); c.stroke();
+        c.fillStyle = '#0f172a'; c.fillText(txt, 0, curY + pillH / 2 + 0.5);
+        curY += pillH + gap;
+      });
       c.restore(); return;
     }
+
+    // 预设 3: 科技切角铭牌 (chamfer_tech — 新风格 B)
+    if (style === 'chamfer_tech') {
+      const tFont = `800 ${titleFs * 1.04}px system-ui, sans-serif`, sFont = `700 ${resFs * 0.94}px ui-monospace, monospace`;
+      const maxTW = measureMax(tFont, sFont, allSpecLines);
+      const padX = titleFs * 1.15, padY = titleFs * 0.62, lineGap = resFs * 0.52;
+      const boxW = Math.min(s.w * 0.9, Math.max(titleFs * 7.2, maxTW + padX * 2));
+      const boxH = padY * 2 + titleFs * 1.18 + titleFs * 0.36 + allSpecLines.length * resFs + Math.max(0, allSpecLines.length - 1) * lineGap;
+      const ch = Math.min(boxW, boxH) * 0.14, bx = -boxW / 2, by = -boxH / 2;
+      c.beginPath();
+      c.moveTo(bx + ch, by); c.lineTo(bx + boxW - ch, by); c.lineTo(bx + boxW, by + ch);
+      c.lineTo(bx + boxW, by + boxH - ch); c.lineTo(bx + boxW - ch, by + boxH);
+      c.lineTo(bx + ch, by + boxH); c.lineTo(bx, by + boxH - ch); c.lineTo(bx, by + ch); c.closePath();
+      c.fillStyle = 'rgba(11, 16, 26, 0.86)'; c.fill();
+      c.strokeStyle = 'rgba(148, 163, 184, 0.42)'; c.lineWidth = Math.max(1.5, 2 / pixelScale); c.stroke();
+      // Top cyan accent bar
+      const barW = Math.min(boxW - ch * 2.2, boxW * 0.52), barH = Math.max(3, titleFs * 0.1);
+      c.fillStyle = '#38bdf8'; c.fillRect(-barW / 2, by, barW, barH);
+      c.textAlign = 'center'; c.textBaseline = 'middle';
+      let curY = by + padY + titleFs * 0.58;
+      c.font = tFont; c.fillStyle = '#f8fafc'; c.fillText(s.name, 0, curY);
+      curY += titleFs * 0.62;
+      c.fillStyle = 'rgba(56, 189, 248, 0.45)'; c.fillRect(bx + padX * 0.7, curY, boxW - padX * 1.4, Math.max(1, 1.2 / pixelScale));
+      curY += titleFs * 0.32;
+      c.font = sFont;
+      allSpecLines.forEach((ln, idx) => {
+        curY += resFs * 0.5;
+        c.fillStyle = idx === 0 ? '#38bdf8' : '#cbd5e1';
+        c.fillText(ln, 0, curY);
+        curY += resFs * 0.5 + lineGap;
+      });
+      c.restore(); return;
+    }
+
+    // 预设 4: 分栏数据看板 (split_grid — 新风格 E)
+    if (style === 'split_grid') {
+      const tFs = titleFs * 0.96, lblFs = Math.max(9, subFs * 0.66), valFs = Math.max(11, resFs * 0.86);
+      const cols = [{ k: 'RES', v: `${s.w} × ${s.h} px` }];
+      if (s.showPhysicalSize !== false) cols.push({ k: 'SIZE', v: physText });
+      if (s.showCoords !== false) cols.push({ k: 'POS', v: `X ${s.x}  Y ${s.y}` });
+      c.font = `700 ${valFs}px ui-monospace, monospace`;
+      const cellPadX = valFs * 0.95;
+      const colWidths = cols.map(it => Math.max(valFs * 5.2, c.measureText(it.v).width + cellPadX * 2));
+      const sumColW = colWidths.reduce((a, b) => a + b, 0);
+      c.font = `800 ${tFs}px system-ui, sans-serif`;
+      const minNameW = c.measureText(s.name).width + tFs * 1.8;
+      const boxW = Math.min(s.w * 0.92, Math.max(sumColW, minNameW));
+      const scaleW = boxW / sumColW;
+      const hdrH = tFs * 1.64, bodyH = lblFs * 1.4 + valFs * 1.9 + valFs * 0.7, boxH = hdrH + bodyH;
+      const bx = -boxW / 2, by = -boxH / 2, rad = Math.max(6, tFs * 0.2);
+
+      c.save();
+      c.beginPath(); c.roundRect(bx, by, boxW, boxH, rad); c.clip();
+      c.fillStyle = 'rgba(15, 20, 30, 0.94)'; c.fillRect(bx, by, boxW, hdrH);
+      c.fillStyle = 'rgba(248, 250, 252, 0.94)'; c.fillRect(bx, by + hdrH, boxW, bodyH);
+      c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillStyle = '#ffffff'; c.font = `800 ${tFs}px system-ui, sans-serif`;
+      c.fillText(s.name, 0, by + hdrH / 2 + 0.5);
+      let cxCell = bx;
+      cols.forEach((it, i) => {
+        const cw = colWidths[i] * scaleW;
+        if (i > 0) {
+          c.fillStyle = 'rgba(15, 23, 42, 0.14)';
+          c.fillRect(cxCell, by + hdrH + bodyH * 0.18, Math.max(1, 1.2 / pixelScale), bodyH * 0.64);
+        }
+        c.fillStyle = '#64748b'; c.font = `700 ${lblFs}px system-ui, sans-serif`;
+        c.fillText(it.k, cxCell + cw / 2, by + hdrH + bodyH * 0.30);
+        c.fillStyle = '#0f172a'; c.font = `800 ${valFs}px ui-monospace, monospace`;
+        c.fillText(it.v, cxCell + cw / 2, by + hdrH + bodyH * 0.68);
+        cxCell += cw;
+      });
+      c.restore();
+      c.strokeStyle = 'rgba(255,255,255,0.28)'; c.lineWidth = Math.max(1.2, 1.5 / pixelScale);
+      c.beginPath(); c.roundRect(bx, by, boxW, boxH, rad); c.stroke();
+      c.restore(); return;
+    }
+
+    // 预设 5: 悬浮毛玻璃卡 (frosted_card — 新风格 F)
+    if (style === 'frosted_card') {
+      const tFont = `700 ${titleFs * 1.02}px system-ui, sans-serif`, sFont = `600 ${resFs * 0.94}px ui-monospace, monospace`;
+      const maxTW = measureMax(tFont, sFont, allSpecLines);
+      const padX = titleFs * 1.05, padY = titleFs * 0.65, lineGap = resFs * 0.52;
+      const boxW = Math.min(s.w * 0.9, Math.max(titleFs * 6.8, maxTW + padX * 2 + titleFs * 0.5));
+      const boxH = padY * 2 + titleFs * 1.2 + titleFs * 0.32 + allSpecLines.length * resFs + Math.max(0, allSpecLines.length - 1) * lineGap;
+      const bx = -boxW / 2, by = -boxH / 2, rad = Math.max(12, titleFs * 0.36);
+
+      c.shadowColor = 'rgba(0,0,0,0.45)'; c.shadowBlur = Math.max(12, titleFs * 0.5); c.shadowOffsetY = Math.max(3, titleFs * 0.12);
+      const grad = c.createLinearGradient(bx, by, bx, by + boxH);
+      grad.addColorStop(0, 'rgba(24, 30, 44, 0.80)'); grad.addColorStop(1, 'rgba(12, 16, 25, 0.88)');
+      c.fillStyle = grad; c.beginPath(); c.roundRect(bx, by, boxW, boxH, rad); c.fill();
+      c.shadowBlur = 0; c.shadowOffsetY = 0;
+      c.strokeStyle = 'rgba(255,255,255,0.28)'; c.lineWidth = Math.max(1.2, 1.5 / pixelScale); c.stroke();
+      // Subtle top inner highlight
+      c.strokeStyle = 'rgba(255,255,255,0.14)'; c.beginPath(); c.roundRect(bx + 2, by + 2, boxW - 4, boxH - 4, Math.max(8, rad - 2)); c.stroke();
+
+      c.textAlign = 'center'; c.textBaseline = 'middle';
+      let curY = by + padY + titleFs * 0.56;
+      c.font = tFont;
+      const nameW = c.measureText(s.name).width, dotR = Math.max(3.5, titleFs * 0.12);
+      c.fillStyle = '#38bdf8'; c.beginPath(); c.arc(-nameW / 2 - dotR * 2.4, curY, dotR, 0, Math.PI * 2); c.fill();
+      c.fillStyle = '#f8fafc'; c.fillText(s.name, dotR, curY);
+      curY += titleFs * 0.72;
+      c.font = sFont;
+      allSpecLines.forEach((ln, idx) => {
+        curY += resFs * 0.5;
+        c.fillStyle = idx === 0 ? '#e2e8f0' : '#94a3b8';
+        c.fillText(ln, 0, curY);
+        curY += resFs * 0.5 + lineGap;
+      });
+      c.restore(); return;
+    }
+
+    // 预设 6: 双层错位撞色卡 (editorial_offset — 新风格 G)
+    if (style === 'editorial_offset') {
+      const tFs = titleFs * 1.06, sFs = resFs * 0.94, lineGap = sFs * 0.52;
+      c.font = `800 ${tFs}px system-ui, sans-serif`;
+      const topPadX = tFs * 0.95, topH = tFs * 1.72;
+      const topTextW = c.measureText(s.name).width;
+      c.font = `700 ${sFs}px ui-monospace, monospace`;
+      let botTextW = 0; allSpecLines.forEach(ln => { botTextW = Math.max(botTextW, c.measureText(ln).width); });
+      const botPadX = tFs * 0.9, botPadY = sFs * 0.75;
+      const botH = botPadY * 2 + allSpecLines.length * sFs + Math.max(0, allSpecLines.length - 1) * lineGap + tFs * 0.25;
+      const baseW = Math.min(s.w * 0.86, Math.max(tFs * 6.4, topTextW + topPadX * 2, botTextW + botPadX * 2));
+      const offX = tFs * 0.34, offY = tFs * 0.34;
+      const totalH = topH + botH - offY;
+      const topX = -baseW / 2 - offX / 2, topY = -totalH / 2;
+      const botX = -baseW / 2 + offX / 2, botY = topY + topH - offY;
+
+      // White lower technical card with crisp shadow
+      c.shadowColor = 'rgba(0,0,0,0.42)'; c.shadowBlur = Math.max(10, tFs * 0.35); c.shadowOffsetY = Math.max(3, tFs * 0.1);
+      c.fillStyle = '#ffffff'; c.fillRect(botX, botY, baseW, botH);
+      c.shadowBlur = 0; c.shadowOffsetY = 0;
+      c.strokeStyle = 'rgba(15, 23, 42, 0.12)'; c.lineWidth = Math.max(1, 1.2 / pixelScale); c.strokeRect(botX, botY, baseW, botH);
+
+      // Solid jet-black upper title plaque overlapping
+      c.shadowColor = 'rgba(0,0,0,0.35)'; c.shadowBlur = Math.max(8, tFs * 0.28); c.shadowOffsetY = Math.max(2, tFs * 0.08);
+      c.fillStyle = '#05070a'; c.fillRect(topX, topY, baseW, topH);
+      c.shadowBlur = 0; c.shadowOffsetY = 0;
+
+      c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillStyle = '#ffffff'; c.font = `800 ${tFs}px system-ui, sans-serif`;
+      c.fillText(s.name, topX + baseW / 2, topY + topH / 2 + 1);
+
+      let curY = botY + offY + botPadY * 0.65;
+      c.font = `700 ${sFs}px ui-monospace, monospace`;
+      allSpecLines.forEach((ln, idx) => {
+        curY += sFs * 0.5;
+        c.fillStyle = idx === 0 ? '#09090b' : '#334155';
+        c.fillText(ln, botX + baseW / 2, curY);
+        curY += sFs * 0.5 + lineGap;
+      });
+      c.restore(); return;
+    }
+
+    // 预设 7: 精密电影铭牌 (cinema_slate — 新风格 H)
+    if (style === 'cinema_slate') {
+      const tFs = titleFs * 1.04, sFs = resFs * 0.90;
+      const leftLines = [`W ${s.w}px`, `H ${s.h}px`];
+      const rightLines = [];
+      if (s.showPhysicalSize !== false) rightLines.push(physText);
+      if (s.showCoords !== false) rightLines.push(xyText);
+      const hasRight = rightLines.length > 0;
+
+      c.font = `800 ${tFs}px system-ui, sans-serif`;
+      const nameW = c.measureText(s.name).width;
+      c.font = `600 ${sFs}px ui-monospace, monospace`;
+      const lw = Math.max(...leftLines.map(t => c.measureText(t).width));
+      const rw = hasRight ? Math.max(...rightLines.map(t => c.measureText(t).width)) : 0;
+      const colGap = sFs * 2.1, padX = tFs * 1.1, padY = tFs * 0.62;
+      const specTotalW = hasRight ? (lw + rw + colGap) : lw;
+      const boxW = Math.min(s.w * 0.9, Math.max(tFs * 7.6, nameW + padX * 2, specTotalW + padX * 2));
+      const specRows = Math.max(leftLines.length, rightLines.length);
+      const topH = padY + tFs * 1.35, botH = padY + specRows * sFs * 1.48 + sFs * 0.35;
+      const boxH = topH + botH, bx = -boxW / 2, by = -boxH / 2, rad = Math.max(6, tFs * 0.18);
+
+      c.shadowColor = 'rgba(0,0,0,0.5)'; c.shadowBlur = Math.max(10, tFs * 0.35); c.shadowOffsetY = Math.max(3, tFs * 0.1);
+      const bg = c.createLinearGradient(bx, by, bx, by + boxH);
+      bg.addColorStop(0, 'rgba(38, 41, 48, 0.93)'); bg.addColorStop(1, 'rgba(18, 20, 25, 0.96)');
+      c.fillStyle = bg; c.beginPath(); c.roundRect(bx, by, boxW, boxH, rad); c.fill();
+      c.shadowBlur = 0; c.shadowOffsetY = 0;
+
+      const rim = c.createLinearGradient(bx, by, bx + boxW, by + boxH);
+      rim.addColorStop(0, 'rgba(226, 232, 240, 0.85)'); rim.addColorStop(0.5, 'rgba(148, 163, 184, 0.45)'); rim.addColorStop(1, 'rgba(226, 232, 240, 0.85)');
+      c.strokeStyle = rim; c.lineWidth = Math.max(1.8, 2.2 / pixelScale); c.stroke();
+
+      // Tiny precision corner '+' ticks
+      const tkOff = tFs * 0.34, tkLen = Math.max(3, tFs * 0.13);
+      c.strokeStyle = 'rgba(203, 213, 225, 0.55)'; c.lineWidth = Math.max(1, 1.2 / pixelScale);
+      [[bx+tkOff,by+tkOff],[bx+boxW-tkOff,by+tkOff],[bx+tkOff,by+boxH-tkOff],[bx+boxW-tkOff,by+boxH-tkOff]].forEach(([px,py]) => {
+        c.beginPath(); c.moveTo(px-tkLen,py); c.lineTo(px+tkLen,py); c.moveTo(px,py-tkLen); c.lineTo(px,py+tkLen); c.stroke();
+      });
+
+      // Title
+      c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillStyle = '#ffffff'; c.font = `800 ${tFs}px system-ui, sans-serif`;
+      c.fillText(s.name, 0, by + topH * 0.54);
+
+      // Horizontal hairline divider
+      const divY = by + topH;
+      c.fillStyle = 'rgba(226, 232, 240, 0.24)'; c.fillRect(bx + padX * 0.72, divY, boxW - padX * 1.44, Math.max(1, 1.2 / pixelScale));
+
+      // Structured 2-column specs
+      c.font = `600 ${sFs}px ui-monospace, monospace`;
+      c.fillStyle = '#e2e8f0';
+      if (hasRight) {
+        const divX = -specTotalW / 2 + lw + colGap / 2;
+        c.fillStyle = 'rgba(226, 232, 240, 0.25)';
+        c.fillRect(divX, divY + botH * 0.18, Math.max(1, 1.2 / pixelScale), botH * 0.64);
+        c.fillStyle = '#e2e8f0'; c.textAlign = 'right';
+        leftLines.forEach((ln, i) => c.fillText(ln, divX - colGap * 0.42, divY + botH * (0.34 + i * 0.34)));
+        c.textAlign = 'left'; c.fillStyle = '#cbd5e1';
+        rightLines.forEach((ln, i) => c.fillText(ln, divX + colGap * 0.42, divY + botH * (rightLines.length === 1 ? 0.5 : (0.34 + i * 0.34))));
+      } else {
+        c.textAlign = 'center';
+        c.fillText(whText, 0, divY + botH * 0.5);
+      }
+      c.restore(); return;
+    }
+
+    // 预设 8: 瑞士极简白卡 (swiss_white — 新风格 I)
+    if (style === 'swiss_white') {
+      const tFont = `800 ${titleFs * 1.06}px system-ui, sans-serif`, sFont = `700 ${resFs * 0.94}px ui-monospace, monospace`;
+      const maxTW = measureMax(tFont, sFont, allSpecLines);
+      const padX = titleFs * 1.15, padY = titleFs * 0.68, lineGap = resFs * 0.52;
+      const boxW = Math.min(s.w * 0.9, Math.max(titleFs * 7.2, maxTW + padX * 2));
+      const boxH = padY * 2 + titleFs * 1.2 + titleFs * 0.42 + allSpecLines.length * resFs + Math.max(0, allSpecLines.length - 1) * lineGap;
+      const bx = -boxW / 2, by = -boxH / 2, inset = Math.max(4, titleFs * 0.14);
+
+      c.shadowColor = 'rgba(0,0,0,0.38)'; c.shadowBlur = Math.max(10, titleFs * 0.35); c.shadowOffsetY = Math.max(3, titleFs * 0.1);
+      c.fillStyle = '#fafaf9'; c.fillRect(bx, by, boxW, boxH);
+      c.shadowBlur = 0; c.shadowOffsetY = 0;
+      c.strokeStyle = '#09090b'; c.lineWidth = Math.max(2, titleFs * 0.06);
+      c.strokeRect(bx + inset, by + inset, boxW - inset * 2, boxH - inset * 2);
+
+      c.textAlign = 'center'; c.textBaseline = 'middle';
+      let curY = by + padY + titleFs * 0.56;
+      c.fillStyle = '#09090b'; c.font = tFont; c.fillText(s.name, 0, curY);
+      curY += titleFs * 0.64;
+      c.fillStyle = '#18181b'; c.fillRect(bx + padX * 0.72, curY, boxW - padX * 1.44, Math.max(1.2, 1.5 / pixelScale));
+      curY += titleFs * 0.34;
+      c.font = sFont;
+      allSpecLines.forEach((ln, idx) => {
+        curY += resFs * 0.5;
+        c.fillStyle = idx === 0 ? '#09090b' : '#3f3f46';
+        c.fillText(ln, 0, curY);
+        curY += resFs * 0.5 + lineGap;
+      });
+      c.restore(); return;
+    }
+
+    // 预设 9: 黑曜石双细线卡 (obsidian_double — 新风格 J)
+    if (style === 'obsidian_double') {
+      const tFont = `800 ${titleFs * 1.04}px system-ui, sans-serif`, sFont = `600 ${resFs * 0.94}px ui-monospace, monospace`;
+      const maxTW = measureMax(tFont, sFont, allSpecLines);
+      const padX = titleFs * 1.25, padY = titleFs * 0.72, lineGap = resFs * 0.52;
+      const boxW = Math.min(s.w * 0.9, Math.max(titleFs * 7.4, maxTW + padX * 2));
+      const boxH = padY * 2 + titleFs * 1.2 + titleFs * 0.34 + allSpecLines.length * resFs + Math.max(0, allSpecLines.length - 1) * lineGap;
+      const bx = -boxW / 2, by = -boxH / 2, rad = Math.max(10, titleFs * 0.28), inset = Math.max(5, titleFs * 0.16);
+
+      c.shadowColor = 'rgba(0,0,0,0.48)'; c.shadowBlur = Math.max(12, titleFs * 0.4); c.shadowOffsetY = Math.max(3, titleFs * 0.1);
+      c.fillStyle = 'rgba(13, 15, 20, 0.88)'; c.beginPath(); c.roundRect(bx, by, boxW, boxH, rad); c.fill();
+      c.shadowBlur = 0; c.shadowOffsetY = 0;
+      c.strokeStyle = 'rgba(255,255,255,0.48)'; c.lineWidth = Math.max(1.2, 1.5 / pixelScale); c.stroke();
+      c.strokeStyle = 'rgba(255,255,255,0.20)'; c.lineWidth = Math.max(1, 1.1 / pixelScale);
+      c.beginPath(); c.roundRect(bx + inset, by + inset, boxW - inset * 2, boxH - inset * 2, Math.max(5, rad - inset * 0.6)); c.stroke();
+
+      // Left & right midpoint micro ticks
+      const tickW = Math.max(6, titleFs * 0.22);
+      c.strokeStyle = 'rgba(255,255,255,0.55)'; c.lineWidth = Math.max(1.2, 1.5 / pixelScale);
+      c.beginPath();
+      c.moveTo(bx + inset, 0); c.lineTo(bx + inset + tickW, 0);
+      c.moveTo(bx + boxW - inset - tickW, 0); c.lineTo(bx + boxW - inset, 0);
+      c.stroke();
+
+      c.textAlign = 'center'; c.textBaseline = 'middle';
+      let curY = by + padY + titleFs * 0.56;
+      c.fillStyle = '#ffffff'; c.font = tFont; c.fillText(s.name, 0, curY);
+      curY += titleFs * 0.72;
+      c.font = sFont;
+      allSpecLines.forEach((ln, idx) => {
+        curY += resFs * 0.5;
+        c.fillStyle = idx === 0 ? '#f1f5f9' : '#94a3b8';
+        c.fillText(ln, 0, curY);
+        curY += resFs * 0.5 + lineGap;
+      });
+      c.restore(); return;
+    }
+
+    // 预设 10: 斜切双色铭牌 (diagonal_tag — 新风格 K)
+    if (style === 'diagonal_tag') {
+      const tFont = `800 ${titleFs * 1.04}px system-ui, sans-serif`, sFont = `700 ${resFs * 0.94}px ui-monospace, monospace`;
+      const maxTW = measureMax(tFont, sFont, allSpecLines);
+      const padX = titleFs * 1.25, lineGap = resFs * 0.48;
+      const topH = titleFs * 1.82, botH = resFs * 0.72 * 2 + allSpecLines.length * resFs + Math.max(0, allSpecLines.length - 1) * lineGap;
+      const boxW = Math.min(s.w * 0.9, Math.max(titleFs * 7.4, maxTW + padX * 2));
+      const boxH = topH + botH, bx = -boxW / 2, by = -boxH / 2, rad = Math.max(8, titleFs * 0.24);
+
+      c.shadowColor = 'rgba(0,0,0,0.42)'; c.shadowBlur = Math.max(10, titleFs * 0.35); c.shadowOffsetY = Math.max(3, titleFs * 0.1);
+      c.fillStyle = '#f8fafc'; c.beginPath(); c.roundRect(bx, by, boxW, boxH, rad); c.fill();
+      c.shadowBlur = 0; c.shadowOffsetY = 0;
+
+      c.save();
+      c.beginPath(); c.roundRect(bx, by, boxW, boxH, rad); c.clip();
+      // Upper charcoal band
+      c.fillStyle = '#181a1f'; c.fillRect(bx, by, boxW, topH);
+      // Lower alabaster band
+      c.fillStyle = '#f4f5f7'; c.fillRect(bx, by + topH, boxW, botH);
+      // Crisp left diagonal ribbon accent stripes
+      const slant = boxH * 0.34, stripeW = Math.max(4, titleFs * 0.14);
+      c.fillStyle = '#525866';
+      c.beginPath(); c.moveTo(bx, by); c.lineTo(bx + slant * 0.62, by); c.lineTo(bx, by + topH * 1.15); c.closePath(); c.fill();
+      c.fillStyle = '#ffffff';
+      c.beginPath();
+      c.moveTo(bx + slant * 0.56, by); c.lineTo(bx + slant * 0.56 + stripeW, by);
+      c.lineTo(bx + stripeW, by + topH * 1.12); c.lineTo(bx, by + topH * 1.12);
+      c.closePath(); c.fill();
+      c.fillStyle = '#181a1f';
+      c.beginPath();
+      c.moveTo(bx + slant * 0.56 + stripeW * 1.8, by); c.lineTo(bx + slant * 0.56 + stripeW * 2.5, by);
+      c.lineTo(bx + stripeW * 2.5, by + topH * 1.25); c.lineTo(bx + stripeW * 1.8, by + topH * 1.25);
+      c.closePath(); c.fill();
+      c.restore();
+
+      c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillStyle = '#ffffff'; c.font = tFont;
+      c.fillText(s.name, 0, by + topH / 2 + 1);
+      let curY = by + topH + resFs * 0.72;
+      c.font = sFont;
+      allSpecLines.forEach((ln, idx) => {
+        curY += resFs * 0.5;
+        c.fillStyle = idx === 0 ? '#09090b' : '#334155';
+        c.fillText(ln, 0, curY);
+        curY += resFs * 0.5 + lineGap;
+      });
+      c.restore(); return;
+    }
+
+    // 预设 11: 精工刻度尺铭牌 (vernier_scale — 新风格 L)
+    if (style === 'vernier_scale') {
+      const tFont = `800 ${titleFs * 1.04}px system-ui, sans-serif`, sFont = `600 ${resFs * 0.94}px ui-monospace, monospace`;
+      const maxTW = measureMax(tFont, sFont, allSpecLines);
+      const padX = titleFs * 1.15, padY = titleFs * 0.85, lineGap = resFs * 0.52;
+      const boxW = Math.min(s.w * 0.9, Math.max(titleFs * 7.6, maxTW + padX * 2));
+      const boxH = padY * 2 + titleFs * 1.2 + titleFs * 0.34 + allSpecLines.length * resFs + Math.max(0, allSpecLines.length - 1) * lineGap;
+      const bx = -boxW / 2, by = -boxH / 2, rad = Math.max(6, titleFs * 0.16);
+
+      c.shadowColor = 'rgba(0,0,0,0.48)'; c.shadowBlur = Math.max(12, titleFs * 0.38); c.shadowOffsetY = Math.max(3, titleFs * 0.1);
+      const bg = c.createLinearGradient(bx, by, bx, by + boxH);
+      bg.addColorStop(0, 'rgba(26, 29, 36, 0.90)'); bg.addColorStop(1, 'rgba(13, 15, 20, 0.94)');
+      c.fillStyle = bg; c.beginPath(); c.roundRect(bx, by, boxW, boxH, rad); c.fill();
+      c.shadowBlur = 0; c.shadowOffsetY = 0;
+      c.strokeStyle = 'rgba(255,255,255,0.22)'; c.lineWidth = Math.max(1.2, 1.4 / pixelScale); c.stroke();
+
+      // Vernier ruler tick marks along top & bottom edges
+      const marginX = titleFs * 0.62, spanW = boxW - marginX * 2;
+      const tickCount = Math.max(16, Math.min(48, Math.round(spanW / Math.max(8, titleFs * 0.24))));
+      const stepX = spanW / tickCount;
+      const shortTk = Math.max(4, titleFs * 0.16), tallTk = shortTk * 1.85;
+      c.strokeStyle = 'rgba(226, 232, 240, 0.42)'; c.lineWidth = Math.max(1, 1.1 / pixelScale);
+      c.beginPath();
+      for (let i = 0; i <= tickCount; i++) {
+        const tx = bx + marginX + i * stepX, len = (i % 5 === 0) ? tallTk : shortTk;
+        c.moveTo(tx, by + 1); c.lineTo(tx, by + 1 + len);
+        c.moveTo(tx, by + boxH - 1); c.lineTo(tx, by + boxH - 1 - len);
+      }
+      c.stroke();
+
+      // Subtle corner L-brackets inside
+      const arm = Math.max(7, titleFs * 0.24), ci = Math.max(6, titleFs * 0.2);
+      c.strokeStyle = 'rgba(226, 232, 240, 0.45)';
+      c.beginPath();
+      c.moveTo(bx+ci, by+ci+arm); c.lineTo(bx+ci, by+ci); c.lineTo(bx+ci+arm, by+ci);
+      c.moveTo(bx+boxW-ci-arm, by+ci); c.lineTo(bx+boxW-ci, by+ci); c.lineTo(bx+boxW-ci, by+ci+arm);
+      c.moveTo(bx+ci, by+boxH-ci-arm); c.lineTo(bx+ci, by+boxH-ci); c.lineTo(bx+ci+arm, by+boxH-ci);
+      c.moveTo(bx+boxW-ci-arm, by+boxH-ci); c.lineTo(bx+boxW-ci, by+boxH-ci); c.lineTo(bx+boxW-ci, by+boxH-ci-arm);
+      c.stroke();
+
+      c.textAlign = 'center'; c.textBaseline = 'middle';
+      let curY = by + padY + titleFs * 0.56;
+      c.fillStyle = '#ffffff'; c.font = tFont; c.fillText(s.name, 0, curY);
+      curY += titleFs * 0.72;
+      c.font = sFont;
+      allSpecLines.forEach((ln, idx) => {
+        curY += resFs * 0.5;
+        c.fillStyle = idx === 0 ? '#e2e8f0' : '#94a3b8';
+        c.fillText(ln, 0, curY);
+        curY += resFs * 0.5 + lineGap;
+      });
+      c.restore(); return;
+    }
+
+    // 预设 12: 极简无框 (minimal)
     if (style === 'minimal') {
       c.textAlign = 'center'; c.textBaseline = 'middle';
-      const totalH = titleFs*1.3 + resFs*1.4 + subLines.length*(subFs*1.35); let ly = -totalH/2 + titleFs*0.55;
-      c.shadowColor = 'rgba(0,0,0,0.88)'; c.shadowBlur = 16; c.fillStyle = col.text; c.font = `800 ${titleFs*1.08}px system-ui, sans-serif`; c.fillText(s.name, 0, ly);
-      c.shadowBlur = 0; const rw = Math.min(s.w*0.34, titleFs*4.2); ly += titleFs*0.72; c.fillStyle = col.border; c.fillRect(-rw/2, ly, rw, Math.max(2, 2.5/pixelScale));
-      ly += resFs*0.95; c.fillStyle = col.border; c.font = `700 ${resFs}px ui-monospace, monospace`; c.fillText(whText, 0, ly);
-      c.fillStyle = col.subText; c.font = `600 ${subFs}px ui-monospace, monospace`; subLines.forEach(ln => { ly += subFs*1.42; c.fillText(ln, 0, ly); });
+      const totalH = titleFs * 1.3 + resFs * 1.4 + subLines.length * (subFs * 1.35); let ly = -totalH / 2 + titleFs * 0.55;
+      c.shadowColor = 'rgba(0,0,0,0.88)'; c.shadowBlur = 16; c.fillStyle = col.text; c.font = `800 ${titleFs * 1.08}px system-ui, sans-serif`; c.fillText(s.name, 0, ly);
+      c.shadowBlur = 0; const rw = Math.min(s.w * 0.34, titleFs * 4.2); ly += titleFs * 0.72; c.fillStyle = col.border; c.fillRect(-rw / 2, ly, rw, Math.max(2, 2.5 / pixelScale));
+      ly += resFs * 0.95; c.fillStyle = col.border; c.font = `700 ${resFs}px ui-monospace, monospace`; c.fillText(whText, 0, ly);
+      c.fillStyle = col.subText; c.font = `600 ${subFs}px ui-monospace, monospace`; subLines.forEach(ln => { ly += subFs * 1.42; c.fillText(ln, 0, ly); });
       c.restore(); return;
     }
+
+    // 预设 14: 中心圆环 (target)
     if (style === 'target') {
-      const r1 = Math.min(s.w, s.h)*0.27, r2 = r1*0.82;
-      c.fillStyle = 'rgba(6,8,14,0.74)'; c.beginPath(); c.arc(0,0,r1,0,Math.PI*2); c.fill();
-      c.strokeStyle = col.border; c.lineWidth = Math.max(2, 3/pixelScale); c.beginPath(); c.arc(0,0,r1,0,Math.PI*2); c.stroke();
-      c.strokeStyle = col.gridLine; c.lineWidth = Math.max(1.2, 1.5/pixelScale); c.setLineDash([8/pixelScale,6/pixelScale]); c.beginPath(); c.arc(0,0,r2,0,Math.PI*2); c.stroke(); c.setLineDash([]);
-      const tFs = Math.min(titleFs*0.88, r1*0.26), rFs = Math.min(resFs*0.88, r1*0.17), sFs = Math.min(subFs*0.86, r1*0.13);
+      const r1 = Math.min(s.w, s.h) * 0.27, r2 = r1 * 0.82;
+      c.fillStyle = 'rgba(6,8,14,0.74)'; c.beginPath(); c.arc(0, 0, r1, 0, Math.PI * 2); c.fill();
+      c.strokeStyle = col.border; c.lineWidth = Math.max(2, 3 / pixelScale); c.beginPath(); c.arc(0, 0, r1, 0, Math.PI * 2); c.stroke();
+      c.strokeStyle = col.gridLine; c.lineWidth = Math.max(1.2, 1.5 / pixelScale); c.setLineDash([8 / pixelScale, 6 / pixelScale]); c.beginPath(); c.arc(0, 0, r2, 0, Math.PI * 2); c.stroke(); c.setLineDash([]);
+      const tFs = Math.min(titleFs * 0.88, r1 * 0.26), rFs = Math.min(resFs * 0.88, r1 * 0.17), sFs = Math.min(subFs * 0.86, r1 * 0.13);
       const rows = [{ txt: s.name, fs: tFs, col: col.text, wt: 800, fam: 'system-ui, sans-serif' }, { txt: whText, fs: rFs, col: col.border, wt: 700, fam: 'ui-monospace, monospace' }];
       subLines.forEach(ln => rows.push({ txt: ln, fs: sFs, col: col.subText, wt: 600, fam: 'ui-monospace, monospace' }));
-      const gapY = tFs*0.36, totalH = rows.reduce((a,r)=>a+r.fs,0) + gapY*(rows.length-1); let curY = -totalH/2;
+      const gapY = tFs * 0.36, totalH = rows.reduce((a, r) => a + r.fs, 0) + gapY * (rows.length - 1); let curY = -totalH / 2;
       c.textAlign = 'center'; c.textBaseline = 'middle';
-      rows.forEach(r => { curY += r.fs/2; c.fillStyle = r.col; c.font = `${r.wt} ${r.fs}px ${r.fam}`; c.fillText(r.txt, 0, curY); curY += r.fs/2 + gapY; });
+      rows.forEach(r => { curY += r.fs / 2; c.fillStyle = r.col; c.font = `${r.wt} ${r.fs}px ${r.fam}`; c.fillText(r.txt, 0, curY); curY += r.fs / 2 + gapY; });
       c.restore(); return;
     }
+
+    // 预设 13: HUD 角标取景框 (hud — dynamic width fit)
     const rows = [{ txt: s.name, fs: titleFs, col: col.text, wt: 700, fam: 'system-ui, sans-serif' }, { txt: whText, fs: resFs, col: col.border, wt: 700, fam: 'ui-monospace, monospace' }];
     subLines.forEach(ln => rows.push({ txt: ln, fs: subFs, col: col.subText, wt: 600, fam: 'ui-monospace, monospace' }));
-    const gapY = titleFs*0.28, contentH = rows.reduce((a,r)=>a+r.fs,0) + gapY*(rows.length-1), boxW = Math.min(s.w*0.78, Math.max(300, titleFs*9.5)), boxH = contentH + titleFs*1.1;
-    const bx = -boxW/2, by = -boxH/2, arm = Math.min(boxW, boxH)*0.22;
+    let hudMaxW = 0;
+    rows.forEach(r => { c.font = `${r.wt} ${r.fs}px ${r.fam}`; hudMaxW = Math.max(hudMaxW, c.measureText(r.txt).width); });
+    const gapY = titleFs * 0.28, contentH = rows.reduce((a, r) => a + r.fs, 0) + gapY * (rows.length - 1);
+    const boxW = Math.min(s.w * 0.9, Math.max(260, hudMaxW + titleFs * 2.0)), boxH = contentH + titleFs * 1.1;
+    const bx = -boxW / 2, by = -boxH / 2, arm = Math.min(boxW, boxH) * 0.22;
     c.fillStyle = 'rgba(6,8,13,0.65)'; c.fillRect(bx, by, boxW, boxH);
-    c.strokeStyle = col.border; c.lineWidth = Math.max(2.5, 3.5/pixelScale);
-    c.beginPath(); c.moveTo(bx,by+arm);c.lineTo(bx,by);c.lineTo(bx+arm,by); c.moveTo(bx+boxW-arm,by);c.lineTo(bx+boxW,by);c.lineTo(bx+boxW,by+arm); c.moveTo(bx,by+boxH-arm);c.lineTo(bx,by+boxH);c.lineTo(bx+arm,by+boxH); c.moveTo(bx+boxW-arm,by+boxH);c.lineTo(bx+boxW,by+boxH);c.lineTo(bx+boxW,by+boxH-arm); c.stroke();
-    let curY = -contentH/2; c.textAlign = 'center'; c.textBaseline = 'middle';
-    rows.forEach(r => { curY += r.fs/2; c.fillStyle = r.col; c.font = `${r.wt} ${r.fs}px ${r.fam}`; c.fillText(r.txt, 0, curY); curY += r.fs/2 + gapY; });
+    c.strokeStyle = col.border; c.lineWidth = Math.max(2.5, 3.5 / pixelScale);
+    c.beginPath(); c.moveTo(bx, by + arm); c.lineTo(bx, by); c.lineTo(bx + arm, by); c.moveTo(bx + boxW - arm, by); c.lineTo(bx + boxW, by); c.lineTo(bx + boxW, by + arm); c.moveTo(bx, by + boxH - arm); c.lineTo(bx, by + boxH); c.lineTo(bx + arm, by + boxH); c.moveTo(bx + boxW - arm, by + boxH); c.lineTo(bx + boxW, by + boxH); c.lineTo(bx + boxW, by + boxH - arm); c.stroke();
+    let curY = -contentH / 2; c.textAlign = 'center'; c.textBaseline = 'middle';
+    rows.forEach(r => { curY += r.fs / 2; c.fillStyle = r.col; c.font = `${r.wt} ${r.fs}px ${r.fam}`; c.fillText(r.txt, 0, curY); curY += r.fs / 2 + gapY; });
     c.restore();
   }
 
@@ -1607,8 +2052,8 @@
           <div class="insp-title">文字标注</div>
           <div class="row"><label style="display:flex;gap:4px;cursor:pointer;"><input id="mSN" type="checkbox" ${m.showName?'checked':''}/><span>名称</span></label><label style="display:flex;gap:4px;cursor:pointer;"><input id="mSS" type="checkbox" ${m.showSize?'checked':''}/><span>尺寸</span></label><label style="display:flex;gap:4px;cursor:pointer;"><input id="mSC" type="checkbox" ${m.showCoords?'checked':''}/><span>坐标</span></label></div>
           <div class="row"><span style="color:var(--muted)">字号</span><input id="mLS" type="range" min="0" max="120" step="2" value="${m.labelSize||0}" style="flex:1;" /><span id="mLSV" class="mono" style="width:36px;text-align:right;">${m.labelSize>0?m.labelSize:'自动'}</span></div>
-          <div class="row"><span style="color:var(--muted)">旋转</span><input id="mLR" type="range" min="-180" max="180" value="${m.labelRotation||0}" style="flex:1;" /><span id="mLRV" class="mono" style="width:36px;text-align:right;">${m.labelRotation||0}°</span></div>
-          <div class="grid5" style="margin-bottom:6px;">${[-90,-45,0,45,90].map(d=>`<button data-mr="${d}" class="mr-btn mini-btn mono">${d}°</button>`).join('')}</div>
+          <div class="row"><span style="color:var(--muted)">旋转</span><input id="mLR" type="range" min="-180" max="180" value="${m.labelRotation||0}" style="flex:1;" /><input id="mLRNum" type="number" min="-180" max="180" step="1" value="${m.labelRotation||0}" class="mono" style="width:48px;text-align:right;padding:2px 4px;" title="支持手动输入或鼠标滚轮调节 (Shift+滚轮±15°)" /><span style="color:var(--muted);font-size:11px;">°</span><button id="mLRReset" class="mini-btn" style="padding:2px 6px;" title="复位为 0°">复位</button></div>
+          <div class="grid5" style="margin-bottom:6px;">${[-90,-45,0,45,90].map(d=>`<button data-mr="${d}" class="mr-btn mini-btn mono ${(m.labelRotation||0)===d?'active':''}">${d}°</button>`).join('')}</div>
           <div class="grid2"><label class="field"><span>X偏</span><input id="mOX" type="range" min="${-Math.round(b.w/2)}" max="${Math.round(b.w/2)}" value="${m.labelOffsetX||0}" style="width:74px;" /></label><label class="field"><span>Y偏</span><input id="mOY" type="range" min="${-Math.round(b.h/2)}" max="${Math.round(b.h/2)}" value="${m.labelOffsetY||0}" style="width:74px;" /></label></div>
         </div>
         <div class="insp-sec">
@@ -1617,6 +2062,24 @@
           <div class="row"><span style="color:var(--muted)">线宽</span><input id="mSW" type="range" min="1" max="16" value="${m.strokeWidth}" style="flex:1;" /><span id="mSWV" class="mono" style="width:32px;text-align:right;">${m.strokeWidth}px</span></div>
           <div class="row"><label style="display:flex;gap:4px;cursor:pointer;"><input id="mDash" type="checkbox" ${m.strokeDash?'checked':''}/><span>虚线</span></label><label style="display:flex;gap:4px;cursor:pointer;"><input id="mHatch" type="checkbox" ${m.hatchFill?'checked':''}/><span>斜纹</span></label></div>
         </div>`;
+      const wireAngle = (rId, nId, rstId, btnSel, attr, minV, maxV, applyFn) => {
+        const rng = document.getElementById(rId), num = document.getElementById(nId), rst = document.getElementById(rstId);
+        const setVal = (v, withUndo = false) => {
+          const clamped = Math.max(minV, Math.min(maxV, Math.round(Number(v) || 0)));
+          if (withUndo) pushUndo();
+          rng.value = clamped; num.value = clamped;
+          inspectorBody.querySelectorAll(btnSel).forEach(b => b.classList.toggle('active', Number(b.dataset[attr]) === clamped));
+          applyFn(clamped);
+        };
+        rng.addEventListener('input', e => setVal(e.target.value));
+        num.addEventListener('input', e => { if (e.target.value !== '' && e.target.value !== '-') setVal(e.target.value); });
+        num.addEventListener('blur', () => setVal(num.value));
+        const onWheel = (e) => { e.preventDefault(); const step = e.shiftKey ? 15 : 1; setVal((Number(num.value) || 0) + (e.deltaY < 0 ? step : -step)); };
+        rng.addEventListener('wheel', onWheel, { passive: false });
+        num.addEventListener('wheel', onWheel, { passive: false });
+        if (rst) rst.addEventListener('click', () => setVal(0, true));
+        inspectorBody.querySelectorAll(btnSel).forEach(b => b.addEventListener('click', () => setVal(b.dataset[attr], true)));
+      };
       document.getElementById('mName').addEventListener('input',e=>{m.name=e.target.value;renderTree();draw();});
       document.getElementById('mMode').addEventListener('change',e=>{pushUndo();m.mode=e.target.value;renderInspector();draw();});
       document.getElementById('mOp').addEventListener('input',e=>{m.opacity=Number(e.target.value);document.getElementById('mOpV').textContent=`${m.opacity}%`;draw();});
@@ -1624,8 +2087,7 @@
       document.getElementById('mSS').addEventListener('change',e=>{m.showSize=e.target.checked;draw();});
       document.getElementById('mSC').addEventListener('change',e=>{m.showCoords=e.target.checked;draw();});
       document.getElementById('mLS').addEventListener('input',e=>{m.labelSize=Number(e.target.value);document.getElementById('mLSV').textContent=m.labelSize>0?m.labelSize:'自动';draw();});
-      document.getElementById('mLR').addEventListener('input',e=>{m.labelRotation=Number(e.target.value);document.getElementById('mLRV').textContent=`${m.labelRotation}°`;draw();});
-      inspectorBody.querySelectorAll('.mr-btn').forEach(b=>b.addEventListener('click',()=>{m.labelRotation=Number(b.dataset.mr);document.getElementById('mLR').value=m.labelRotation;document.getElementById('mLRV').textContent=`${m.labelRotation}°`;draw();}));
+      wireAngle('mLR', 'mLRNum', 'mLRReset', '.mr-btn', 'mr', -180, 180, v => { m.labelRotation = v; draw(); });
       document.getElementById('mOX').addEventListener('input',e=>{m.labelOffsetX=Number(e.target.value);draw();});
       document.getElementById('mOY').addEventListener('input',e=>{m.labelOffsetY=Number(e.target.value);draw();});
       document.getElementById('mSE').addEventListener('change',e=>{m.strokeEnabled=e.target.checked;draw();});
@@ -1641,6 +2103,7 @@
       if (!s) { state.selection = { type: 'none' }; return renderInspector(); }
       const col = computeScreenColors(sIdx), phys = getScreenPhysical(s);
       const pxCount = s.w * s.h, ports = Math.max(1, Math.ceil(pxCount / 650000));
+      const curLabelOp = s.labelOpacity ?? state.labelOpacity ?? 100;
       inspectorTitle.textContent = '屏幕属性'; inspectorBadge.textContent = `${s.w}×${s.h}`;
       inspectorBody.innerHTML = `
         <div class="insp-sec">
@@ -1652,7 +2115,7 @@
             <label class="field"><span class="scrub-lbl" data-scrub="w">W</span><input id="sW" type="number" min="64" value="${s.w}" class="mono" /></label>
             <label class="field"><span class="scrub-lbl" data-scrub="h">H</span><input id="sH" type="number" min="64" value="${s.h}" class="mono" /></label>
           </div>
-          <div class="row"><span style="color:var(--muted)">屏幕旋转</span><input id="sRot" type="range" min="-180" max="180" value="${s.rotation||0}" style="flex:1;" /><span id="sRotV" class="mono" style="width:36px;text-align:right;">${s.rotation||0}°</span></div>
+          <div class="row"><span style="color:var(--muted)">屏幕旋转</span><input id="sRot" type="range" min="-180" max="360" value="${s.rotation||0}" style="flex:1;" /><input id="sRotNum" type="number" min="-180" max="360" step="1" value="${s.rotation||0}" class="mono" style="width:48px;text-align:right;padding:2px 4px;" title="支持手动输入或鼠标滚轮调节 (Shift+滚轮±15°)" /><span style="color:var(--muted);font-size:11px;">°</span><button id="sRotReset" class="mini-btn" style="padding:2px 6px;" title="复位为 0°">复位</button></div>
           <div class="grid4">${[0,90,180,270].map(d=>`<button data-rot="${d}" class="rot-btn mini-btn mono ${(s.rotation||0)===d?'active':''}">${d}°</button>`).join('')}</div>
         </div>
 
@@ -1661,7 +2124,9 @@
           <div class="row"><label style="display:flex;gap:5px;cursor:pointer;"><input id="sSC" type="checkbox" ${s.showCoords!==false?'checked':''}/><span>显示坐标</span></label><label style="display:flex;gap:5px;cursor:pointer;"><input id="sSP" type="checkbox" ${s.showPhysicalSize!==false?'checked':''}/><span>实际尺寸</span></label></div>
           <div class="row"><span id="sPhysV" class="mono" style="color:var(--accent-line);">${phys.text}</span><select id="sPU" class="mono" style="width:54px;"><option value="M" ${(s.physUnit||'M')==='M'?'selected':''}>M</option><option value="CM" ${s.physUnit==='CM'?'selected':''}>CM</option><option value="MM" ${s.physUnit==='MM'?'selected':''}>MM</option></select></div>
           <div class="row"><span style="color:var(--muted)">字号</span><input id="sLS" type="range" min="0" max="140" step="2" value="${s.labelSize||0}" style="flex:1;" /><span id="sLSV" class="mono" style="width:36px;text-align:right;">${s.labelSize>0?s.labelSize:'自动'}</span></div>
-          <div class="row"><span style="color:var(--muted)">文字旋转</span><input id="sLR" type="range" min="-180" max="180" value="${s.labelRotation||0}" style="flex:1;" /><span id="sLRV" class="mono" style="width:36px;text-align:right;">${s.labelRotation||0}°</span></div>
+          <div class="row"><span style="color:var(--muted)">透明度</span><input id="sLOp" type="range" min="0" max="100" step="1" value="${curLabelOp}" style="flex:1;" /><span id="sLOpV" class="mono" style="width:34px;text-align:right;">${curLabelOp}%</span><button id="btnLOpAll" class="mini-btn" style="padding:2px 6px;" title="将当前透明度同步到全部屏幕">同步全部</button></div>
+          <div class="row"><span style="color:var(--muted)">文字旋转</span><input id="sLR" type="range" min="-180" max="180" value="${s.labelRotation||0}" style="flex:1;" /><input id="sLRNum" type="number" min="-180" max="180" step="1" value="${s.labelRotation||0}" class="mono" style="width:48px;text-align:right;padding:2px 4px;" title="支持手动输入或鼠标滚轮调节 (Shift+滚轮±15°)" /><span style="color:var(--muted);font-size:11px;">°</span><button id="sLRReset" class="mini-btn" style="padding:2px 6px;" title="复位为 0°">复位</button></div>
+          <div class="grid5">${[-90,-45,0,45,90].map(d=>`<button data-lr="${d}" class="lr-btn mini-btn mono ${(s.labelRotation||0)===d?'active':''}">${d}°</button>`).join('')}</div>
         </div>
 
         <div class="insp-sec">
@@ -1687,16 +2152,42 @@
           <div class="row"><input id="sCol" type="color" value="${s.customColor||'#3b82f6'}" style="width:28px;height:22px;border:1px solid var(--border);background:transparent;" /><button id="btnSRand" class="mini-btn" style="flex:1;">随机</button><button id="btnSReset" class="mini-btn" style="${s.customColor?'':'opacity:0.4;'}">跟随预设</button></div>
         </div>`;
 
+      const wireAngle = (rId, nId, rstId, btnSel, attr, minV, maxV, applyFn) => {
+        const rng = document.getElementById(rId), num = document.getElementById(nId), rst = document.getElementById(rstId);
+        const setVal = (v, withUndo = false) => {
+          const clamped = Math.max(minV, Math.min(maxV, Math.round(Number(v) || 0)));
+          if (withUndo) pushUndo();
+          rng.value = clamped; num.value = clamped;
+          inspectorBody.querySelectorAll(btnSel).forEach(b => b.classList.toggle('active', Number(b.dataset[attr]) === clamped));
+          applyFn(clamped);
+        };
+        rng.addEventListener('input', e => setVal(e.target.value));
+        num.addEventListener('input', e => { if (e.target.value !== '' && e.target.value !== '-') setVal(e.target.value); });
+        num.addEventListener('blur', () => setVal(num.value));
+        const onWheel = (e) => { e.preventDefault(); const step = e.shiftKey ? 15 : 1; setVal((Number(num.value) || 0) + (e.deltaY < 0 ? step : -step)); };
+        rng.addEventListener('wheel', onWheel, { passive: false });
+        num.addEventListener('wheel', onWheel, { passive: false });
+        if (rst) rst.addEventListener('click', () => setVal(0, true));
+        inspectorBody.querySelectorAll(btnSel).forEach(b => b.addEventListener('click', () => setVal(b.dataset[attr], true)));
+      };
+
       const refreshPhys = () => { const el = document.getElementById('sPhysV'); if (el) el.textContent = getScreenPhysical(s).text; };
       document.getElementById('sName').addEventListener('input', e => { s.name = e.target.value; renderTree(); draw(); });
       [['sX','x'],['sY','y'],['sW','w'],['sH','h'],['sCabW','cabW'],['sCabH','cabH'],['sCPW','cabPhysW'],['sCPH','cabPhysH']].forEach(([id,k])=>document.getElementById(id).addEventListener('input',e=>{s[k]=Number(e.target.value)||0;refreshPhys();renderTree();updateStatusTelemetry();draw();}));
-      document.getElementById('sRot').addEventListener('input', e => { s.rotation = Number(e.target.value); document.getElementById('sRotV').textContent = `${s.rotation}°`; updateStatusTelemetry(); draw(); });
-      inspectorBody.querySelectorAll('.rot-btn').forEach(b => b.addEventListener('click', () => { pushUndo(); s.rotation = Number(b.dataset.rot); renderInspector(); updateStatusTelemetry(); draw(); }));
+      wireAngle('sRot', 'sRotNum', 'sRotReset', '.rot-btn', 'rot', -180, 360, v => { s.rotation = v; updateStatusTelemetry(); draw(); });
       document.getElementById('sSC').addEventListener('change', e => { s.showCoords = e.target.checked; draw(); });
       document.getElementById('sSP').addEventListener('change', e => { s.showPhysicalSize = e.target.checked; draw(); });
       document.getElementById('sPU').addEventListener('change', e => { s.physUnit = e.target.value; refreshPhys(); draw(); });
       document.getElementById('sLS').addEventListener('input', e => { s.labelSize = Number(e.target.value); document.getElementById('sLSV').textContent = s.labelSize>0?s.labelSize:'自动'; draw(); });
-      document.getElementById('sLR').addEventListener('input', e => { s.labelRotation = Number(e.target.value); document.getElementById('sLRV').textContent = `${s.labelRotation}°`; draw(); });
+      document.getElementById('sLOp').addEventListener('input', e => { s.labelOpacity = Number(e.target.value); document.getElementById('sLOpV').textContent = `${s.labelOpacity}%`; draw(); });
+      document.getElementById('btnLOpAll').addEventListener('click', () => {
+        pushUndo();
+        const op = s.labelOpacity ?? state.labelOpacity ?? 100;
+        state.labelOpacity = op;
+        state.screens.forEach(sc => { sc.labelOpacity = op; });
+        draw(); showToast(`已将标签透明度 ${op}% 同步到全部屏幕`);
+      });
+      wireAngle('sLR', 'sLRNum', 'sLRReset', '.lr-btn', 'lr', -180, 180, v => { s.labelRotation = v; draw(); });
       document.getElementById('sDW').addEventListener('input', e => { s.diagWidth = Number(e.target.value); document.getElementById('sDWV').textContent = `${s.diagWidth}px`; draw(); });
       document.getElementById('sCW').addEventListener('input', e => { s.circleWidth = Number(e.target.value); document.getElementById('sCWV').textContent = `${s.circleWidth}px`; draw(); });
       document.getElementById('sCL').addEventListener('change', e => { s.cabLabelShow = e.target.checked; draw(); });
@@ -1881,7 +2372,7 @@
   }
 
   function serializeProject() {
-    return JSON.stringify({ format: 'SVP-StarMap-Project-v1', projectName: state.projectName, screens: state.screens, proj: state.proj, slices: state.slices, feedCount: state.feedCount, feedW: state.feedW, feedH: state.feedH, schemeId: state.schemeId, vibrancy: state.vibrancy, labelStyle: state.labelStyle, logoOverlay: { ...state.logoOverlay, imgObj: null } }, null, 2);
+    return JSON.stringify({ format: 'SVP-StarMap-Project-v1', projectName: state.projectName, screens: state.screens, proj: state.proj, slices: state.slices, feedCount: state.feedCount, feedW: state.feedW, feedH: state.feedH, schemeId: state.schemeId, vibrancy: state.vibrancy, labelStyle: state.labelStyle, labelOpacity: state.labelOpacity, logoOverlay: { ...state.logoOverlay, imgObj: null } }, null, 2);
   }
 
   async function saveStarMapProject(forceDialog = false) {
@@ -1909,7 +2400,12 @@
           const d = JSON.parse(res.data);
           if (Array.isArray(d.screens)) {
             state.screens = d.screens; if (d.proj) state.proj = d.proj; if (d.slices) state.slices = d.slices;
-            if (d.schemeId) state.schemeId = d.schemeId; if (d.vibrancy) state.vibrancy = d.vibrancy; if (d.labelStyle) { state.labelStyle = d.labelStyle; selLabelStyle.value = d.labelStyle; }
+            if (d.schemeId) state.schemeId = d.schemeId; if (d.vibrancy) state.vibrancy = d.vibrancy;
+            if (typeof d.labelOpacity === 'number') state.labelOpacity = d.labelOpacity;
+            if (d.labelStyle) {
+              state.labelStyle = (d.labelStyle === 'trapezoid_duo' || d.labelStyle === 'hex_duo') ? 'pill_capsule' : d.labelStyle;
+              selLabelStyle.value = state.labelStyle;
+            }
             currentProjectPath = res.filePath; state.projectName = res.filePath.split(/[\\/]/).pop() || '工程.starmap'; state.dirty = false;
             updateTitleBar(); renderPaletteUI(); renderTree(); renderInspector(); updateStatusTelemetry(); fitView(); showToast(`已打开 ${state.projectName}`);
           }

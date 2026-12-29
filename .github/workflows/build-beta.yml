@@ -3,6 +3,16 @@ name: Build SVP 3.0 Release Installers (Windows NSIS & macOS M-Chip / Intel DMG)
 on:
   push:
     branches: [ main ]
+    paths:
+      - 'src/**'
+      - 'electron/main.ts'
+      - 'electron/preload.ts'
+      - 'native/**'
+      - 'native-core/**'
+      - 'electron-builder.yml'
+      - 'package.json'
+      - 'assets/icon.*'
+      - 'assets/logo.*'
   workflow_dispatch:
 
 jobs:
