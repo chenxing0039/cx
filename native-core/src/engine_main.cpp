@@ -427,7 +427,9 @@ int main() {
       } else if (op == "sync_scene") {
         int sw = cmd.value("stageW", 1920);
         int sh = cmd.value("stageH", 1080);
-        compositor.resize(sw, sh);
+        int ox = cmd.value("stageOriginX", 0);
+        int oy = cmd.value("stageOriginY", 0);
+        compositor.resize(sw, sh, ox, oy);
         masterBrightness = cmd.value("masterBrightness", 100.0f);
         masterVolume = cmd.value("masterVolume", 100.0f);
 
@@ -934,10 +936,12 @@ int main() {
       lastPreviewSubmit = now;
       if (previewServer.hasStageClients()) {
         int maxW = (previewQuality == "full") ? 2560 : (previewQuality == "quarter" ? 640 : 1280);
-        int minW = (previewQuality == "full") ? 1280 : (previewQuality == "quarter" ? 320 : 640);
-        int minH = (previewQuality == "full") ? 360 : (previewQuality == "quarter" ? 180 : 270);
-        int pw = std::clamp(compositor.width(), minW, maxW);
-        int ph = std::max(minH, static_cast<int>(std::round(pw * (static_cast<double>(compositor.height()) / std::max(1, compositor.width())))));
+        int maxH = (previewQuality == "full") ? 1440 : (previewQuality == "quarter" ? 360 : 720);
+        double logW = static_cast<double>(std::max(1, compositor.logicalWidth()));
+        double logH = static_cast<double>(std::max(1, compositor.logicalHeight()));
+        double scPrev = std::min(1.0, std::min(static_cast<double>(maxW) / logW, static_cast<double>(maxH) / logH));
+        int pw = std::max(64, static_cast<int>(std::round(logW * scPrev)));
+        int ph = std::max(64, static_cast<int>(std::round(logH * scPrev)));
         stageReadback.ensure(pw, ph);
         gl::glBindFramebuffer(GL_READ_FRAMEBUFFER, stageSrcFbo);
         gl::glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, compositor.liveTexture(), 0);
@@ -976,7 +980,7 @@ int main() {
 
     // 5. Present uncompressed shared VRAM texture to ALL physical extended outputs (hardware VSync paced!)
     GLuint outTex = hold ? compositor.holdTexture() : compositor.liveTexture();
-    outputs.presentAll(hiddenWin, outTex, compositor.logicalWidth(), compositor.logicalHeight(), screens, blackout || playState == "stopped");
+    outputs.presentAll(hiddenWin, outTex, compositor.logicalWidth(), compositor.logicalHeight(), screens, blackout || playState == "stopped", compositor.logicalOriginX(), compositor.logicalOriginY());
 
     // Pace cleanly to 60Hz deadline ONLY when no physical output is active (SwapBuffers VSync paces active outputs!)
     if (outputs.activeCount() == 0) {
@@ -1018,6 +1022,8 @@ int main() {
         {"playState", playState},
         {"stageW", compositor.logicalWidth()},
         {"stageH", compositor.logicalHeight()},
+        {"stageOriginX", compositor.logicalOriginX()},
+        {"stageOriginY", compositor.logicalOriginY()},
         {"outputsActive", outputs.activeCount()},
         {"ltc", ltc.formatTimecode()},
         {"ltcRunning", ltc.isRunning()},

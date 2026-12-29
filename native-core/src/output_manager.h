@@ -54,7 +54,9 @@ public:
     int stageW,
     int stageH,
     const std::vector<ScreenConfig>& screens,
-    bool blackout
+    bool blackout,
+    int stageOriginX = 0,
+    int stageOriginY = 0
   );
 
 private:

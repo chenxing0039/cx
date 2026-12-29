@@ -23,7 +23,7 @@ public:
 
   bool init(int stageW, int stageH);
   void destroy();
-  void resize(int stageW, int stageH);
+  void resize(int stageW, int stageH, int originX = 0, int originY = 0);
 
   // Composite all visible layers (bottom-to-top: index N-1 down to 0) + optional smooth crossfade
   void renderStage(
@@ -47,6 +47,8 @@ public:
   int height() const { return stageH_; }
   int logicalWidth() const { return logicalW_; }
   int logicalHeight() const { return logicalH_; }
+  int logicalOriginX() const { return originX_; }
+  int logicalOriginY() const { return originY_; }
 
 private:
   bool createShaders();
@@ -57,6 +59,8 @@ private:
   int stageH_ = 1080;
   int logicalW_ = 3840;
   int logicalH_ = 2160;
+  int originX_ = 0;
+  int originY_ = 0;
 
   GLuint stageFbo_ = 0;
   GLuint stageTex_ = 0;

@@ -278,7 +278,9 @@ void StageCompositor::destroy() {
   delTarget(presentFbo_, presentTex_);
 }
 
-void StageCompositor::resize(int stageW, int stageH) {
+void StageCompositor::resize(int stageW, int stageH, int originX, int originY) {
+  originX_ = originX;
+  originY_ = originY;
   logicalW_ = std::clamp(stageW, 320, 15360);
   logicalH_ = std::clamp(stageH, 240, 8640);
   int fw = 1920, fh = 1080;
@@ -479,7 +481,7 @@ void StageCompositor::renderStage(
     gl::glUniform1i(gl::glGetUniformLocation(program_, "uTex"), 0);
     gl::glUniform2f(gl::glGetUniformLocation(program_, "uStageSize"), static_cast<float>(logicalW_), static_cast<float>(logicalH_));
     gl::glUniform1f(gl::glGetUniformLocation(program_, "uMasterBright"), std::clamp(masterBrightness / 100.0f, 0.0f, 1.0f));
-    gl::glUniform2f(gl::glGetUniformLocation(program_, "uLayerCenter"), p.x + p.w * 0.5f, p.y + p.h * 0.5f);
+    gl::glUniform2f(gl::glGetUniformLocation(program_, "uLayerCenter"), (p.x - static_cast<float>(originX_)) + p.w * 0.5f, (p.y - static_cast<float>(originY_)) + p.h * 0.5f);
     gl::glUniform2f(gl::glGetUniformLocation(program_, "uLayerSize"), p.w, p.h);
     gl::glUniform1f(gl::glGetUniformLocation(program_, "uRotationRad"), p.rotation * 3.1415926535f / 180.0f);
     gl::glUniform2f(gl::glGetUniformLocation(program_, "uSrcSize"), static_cast<float>(srcW), static_cast<float>(srcH));

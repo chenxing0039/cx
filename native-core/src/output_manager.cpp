@@ -299,7 +299,9 @@ void OutputManager::presentAll(
   int stageW,
   int stageH,
   const std::vector<ScreenConfig>& screens,
-  bool blackout
+  bool blackout,
+  int stageOriginX,
+  int stageOriginY
 ) {
   if (slots_.empty()) return;
   // Flush hidden master GL context command queue before sampling shared stage texture on output window(s).
@@ -340,10 +342,10 @@ void OutputManager::presentAll(
       // Compute normalized UV crop for this ScreenConfig (always fills physical LED display!)
       float u0 = 0.0f, v0 = 0.0f, uw = 1.0f, vh = 1.0f;
       if (sc && stageW > 0 && stageH > 0) {
-        u0 = sc->x / static_cast<float>(stageW);
+        u0 = (sc->x - static_cast<float>(stageOriginX)) / static_cast<float>(stageW);
         uw = sc->w / static_cast<float>(stageW);
         // Stage Y is top-down, OpenGL texture V is bottom-up
-        float topFrac = sc->y / static_cast<float>(stageH);
+        float topFrac = (sc->y - static_cast<float>(stageOriginY)) / static_cast<float>(stageH);
         vh = sc->h / static_cast<float>(stageH);
         v0 = 1.0f - (topFrac + vh);
       }

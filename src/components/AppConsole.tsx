@@ -45,24 +45,33 @@ import {
 } from '../engine/ltcGenerator';
 import { MidiManager } from '../engine/midiController';
 
-// Dynamic native stage coordinate bounding box covering all screens AND video layers
-// (so every layer always renders in Stage Preview even with 0 or 1 screen; anti-stretch lock prevents drag distortion!)
-function computeNativeStageSize(screens: ScreenConfig[], layers?: LayerConfig[]): { stageW: number; stageH: number } {
+// 4-quadrant dynamic native stage bounding box covering all screens AND video layers (including negative X/Y!)
+function computeNativeStageSize(screens: ScreenConfig[], layers?: LayerConfig[]): { originX: number; originY: number; stageW: number; stageH: number } {
+  let minX = 0;
+  let minY = 0;
   let maxX = 1920;
   let maxY = 1080;
   screens.forEach((s) => {
+    minX = Math.min(minX, s.x);
+    minY = Math.min(minY, s.y);
     maxX = Math.max(maxX, s.x + s.w);
     maxY = Math.max(maxY, s.y + s.h);
   });
   (layers || []).forEach((l) => {
     if (l.kind === 'video') {
+      minX = Math.min(minX, l.x);
+      minY = Math.min(minY, l.y);
       maxX = Math.max(maxX, l.x + l.w);
       maxY = Math.max(maxY, l.y + l.h);
     }
   });
-  const stageW = Math.min(15360, Math.max(1920, Math.ceil(maxX / 1920) * 1920));
-  const stageH = Math.min(8640, Math.max(1080, Math.ceil(maxY / 1080) * 1080));
-  return { stageW, stageH };
+  const originX = Math.floor(minX / 1920) * 1920;
+  const originY = Math.floor(minY / 1080) * 1080;
+  const endX = Math.ceil(maxX / 1920) * 1920;
+  const endY = Math.ceil(maxY / 1080) * 1080;
+  const stageW = Math.min(15360, Math.max(1920, endX - originX));
+  const stageH = Math.min(8640, Math.max(1080, endY - originY));
+  return { originX, originY, stageW, stageH };
 }
 
 // Clean numeric input: lets user freely clear/type without premature min clamping (fixes "64920" bug)
@@ -409,7 +418,7 @@ export const AppConsole: React.FC = () => {
   const [stageQualitySubOpen, setStageQualitySubOpen] = useState(false);
   const ctxMenuRef = useRef<HTMLDivElement | null>(null);
   const [ctxMenuPos, setCtxMenuPos] = useState<{ left: number; top: number }>({ left: 8, top: 8 });
-  const lastSyncedStageRef = useRef<{ w: number; h: number }>({ w: 5760, h: 1080 });
+  const lastSyncedStageRef = useRef<{ ox: number; oy: number; w: number; h: number; mismatchSince: number }>({ ox: 0, oy: 0, w: 5760, h: 1080, mismatchSince: 0 });
 
   // Modular Right-Side Dockable Workspace (Arbitrarily combinable panels: preview / inspector / cuelist / status)
   type DockPanelId = 'preview' | 'inspector' | 'cuelist' | 'status';
@@ -511,13 +520,15 @@ export const AppConsole: React.FC = () => {
     playState: string;
     stageW: number;
     stageH: number;
+    stageOriginX: number;
+    stageOriginY: number;
     outputsActive: number;
     ltc: string;
     vuL: number;
     vuR: number;
     vuSignal: boolean;
     layers: Record<string, { t: number; d: number; hasMedia: boolean; cueId?: string; codec: string; hw: string }>;
-  }>({ fps: 60, playState: 'stopped', stageW: 0, stageH: 0, outputsActive: 0, ltc: '01:00:00:00', vuL: -60, vuR: -60, vuSignal: false, layers: {} });
+  }>({ fps: 60, playState: 'stopped', stageW: 0, stageH: 0, stageOriginX: 0, stageOriginY: 0, outputsActive: 0, ltc: '01:00:00:00', vuL: -60, vuR: -60, vuSignal: false, layers: {} });
 
   // Live DOM Refs (for 60fps canvas + in-place VU meter & topbar countdown without React re-render lag)
   const stageCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -727,6 +738,8 @@ export const AppConsole: React.FC = () => {
           playState: String(ev.playState || 'stopped'),
           stageW: Number(ev.stageW || 0),
           stageH: Number(ev.stageH || 0),
+          stageOriginX: Number(ev.stageOriginX || 0),
+          stageOriginY: Number(ev.stageOriginY || 0),
           outputsActive: Number(ev.outputsActive || 0),
           ltc: String(ev.ltc || '01:00:00:00'),
           vuL: Number(ev.vuL ?? -60),
@@ -857,12 +870,14 @@ export const AppConsole: React.FC = () => {
     if (nativePortRef.current <= 0) return;
     const st = stateRef.current;
     const activeCue = st.cues[st.activeCueIdx];
-    const { stageW, stageH } = computeNativeStageSize(st.screens, st.layers);
+    const { originX, originY, stageW, stageH } = computeNativeStageSize(st.screens, st.layers);
     const dispList = displays;
     window.svpApi?.engineCmd?.({
       cmd: 'sync_scene',
       stageW,
       stageH,
+      stageOriginX: originX,
+      stageOriginY: originY,
       masterBrightness: st.masterBrightness,
       masterVolume: st.masterVolume,
       playbackSync: st.playbackSync,
@@ -2011,22 +2026,35 @@ export const AppConsole: React.FC = () => {
           ctx.restore();
 
           if (nativePortRef.current > 0) {
-            // PURE NATIVE C++ GPU PREVIEW STREAM — covers ALL layers with aspect-ratio lock so dragging NEVER stretches other layers!
+            // PURE NATIVE C++ GPU PREVIEW STREAM — 4-quadrant origin-aware & exact aspect ratio synced!
             const fallbackSz = computeNativeStageSize(st.screens, st.layers);
-            const stageW = nativeTelemetryRef.current.stageW || fallbackSz.stageW;
-            const stageH = nativeTelemetryRef.current.stageH || fallbackSz.stageH;
+            const hasTele = nativeTelemetryRef.current.stageW > 0 && nativeTelemetryRef.current.stageH > 0;
+            const stageW = hasTele ? nativeTelemetryRef.current.stageW : fallbackSz.stageW;
+            const stageH = hasTele ? nativeTelemetryRef.current.stageH : fallbackSz.stageH;
+            const stageOX = hasTele ? nativeTelemetryRef.current.stageOriginX : fallbackSz.originX;
+            const stageOY = hasTele ? nativeTelemetryRef.current.stageOriginY : fallbackSz.originY;
             const img = nativeStageImgRef.current;
             if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
               const imgAspect = img.naturalWidth / img.naturalHeight;
               const stageAspect = stageW / Math.max(1, stageH);
-              if (Math.abs(imgAspect - stageAspect) / Math.max(0.01, stageAspect) <= 0.04) {
-                lastSyncedStageRef.current = { w: stageW, h: stageH };
+              const aspectErr = Math.abs(imgAspect - stageAspect) / Math.max(0.01, stageAspect);
+              if (aspectErr <= 0.06) {
+                lastSyncedStageRef.current = { ox: stageOX, oy: stageOY, w: stageW, h: stageH, mismatchSince: 0 };
+              } else {
+                // Only debounce transient 1-frame MJPEG latency (<250ms); NEVER freeze stale dimensions!
+                if (lastSyncedStageRef.current.mismatchSince === 0) {
+                  lastSyncedStageRef.current.mismatchSince = ts;
+                } else if (ts - lastSyncedStageRef.current.mismatchSince > 250) {
+                  lastSyncedStageRef.current = { ox: stageOX, oy: stageOY, w: stageW, h: stageH, mismatchSince: 0 };
+                }
               }
+              const drawOX = lastSyncedStageRef.current.ox;
+              const drawOY = lastSyncedStageRef.current.oy;
               const drawW = lastSyncedStageRef.current.w;
               const drawH = lastSyncedStageRef.current.h;
               ctx.imageSmoothingEnabled = true;
               ctx.imageSmoothingQuality = 'high';
-              ctx.drawImage(img, panX, panY, drawW * scale, drawH * scale);
+              ctx.drawImage(img, panX + drawOX * scale, panY + drawOY * scale, drawW * scale, drawH * scale);
             }
             // Draw crisp interactive Layer wireframes & resize handles on top (even if content hidden via Eye icon!)
             for (let li = st.layers.length - 1; li >= 0; li--) {
@@ -2364,12 +2392,15 @@ export const AppConsole: React.FC = () => {
             if (isFocusLive && fLayer && fCell && fMedia && fLayer.kind === 'video') {
               if (nativePortRef.current > 0 && nativeStageImgRef.current && nativeStageImgRef.current.naturalWidth > 0) {
                 const img = nativeStageImgRef.current;
-                const fallbackSz = computeNativeStageSize(st.screens);
-                const swMax = nativeTelemetryRef.current.stageW || fallbackSz.stageW;
-                const shMax = nativeTelemetryRef.current.stageH || fallbackSz.stageH;
+                const fallbackSz = computeNativeStageSize(st.screens, st.layers);
+                const hasTele = nativeTelemetryRef.current.stageW > 0 && nativeTelemetryRef.current.stageH > 0;
+                const swMax = hasTele ? nativeTelemetryRef.current.stageW : fallbackSz.stageW;
+                const shMax = hasTele ? nativeTelemetryRef.current.stageH : fallbackSz.stageH;
+                const ox = hasTele ? nativeTelemetryRef.current.stageOriginX : fallbackSz.originX;
+                const oy = hasTele ? nativeTelemetryRef.current.stageOriginY : fallbackSz.originY;
                 if (fLayer.w > 0 && fLayer.h > 0) {
-                  const sx = Math.max(0, Math.min(img.naturalWidth - 1, (fLayer.x / swMax) * img.naturalWidth));
-                  const sy = Math.max(0, Math.min(img.naturalHeight - 1, (fLayer.y / shMax) * img.naturalHeight));
+                  const sx = Math.max(0, Math.min(img.naturalWidth - 1, ((fLayer.x - ox) / swMax) * img.naturalWidth));
+                  const sy = Math.max(0, Math.min(img.naturalHeight - 1, ((fLayer.y - oy) / shMax) * img.naturalHeight));
                   const sw = Math.max(1, Math.min(img.naturalWidth - sx, (fLayer.w / swMax) * img.naturalWidth));
                   const sh = Math.max(1, Math.min(img.naturalHeight - sy, (fLayer.h / shMax) * img.naturalHeight));
                   mctx.drawImage(img, sx, sy, sw, sh, 0, 0, mc.width, mc.height);
