@@ -1,0 +1,38 @@
+appId: com.chenxing.starmap
+productName: SVP StarMap Studio
+copyright: Copyright © 2026 Chen Xing
+directories:
+  output: release-starmap
+extraMetadata:
+  name: svp-starmap-studio
+  productName: SVP StarMap Studio
+  version: 1.0.0
+  description: SVP StarMap Studio — Professional LED & Projection Pixel Map & Output Slice Studio
+  main: dist-electron/starmap-main.js
+files:
+  - dist/starmap/**/*
+  - dist-electron/starmap-main.js
+  - dist-electron/starmap-preload.js
+  - assets/starmap-icon.png
+  - assets/starmap-icon.ico
+  - package.json
+  - "!node_modules/**/*"
+fileAssociations:
+  - ext: svp-map
+    name: SVP StarMap Project
+    role: Editor
+win:
+  icon: assets/starmap-icon.ico
+  artifactName: SVP-StarMap-Studio-1.0.0-Windows-x64-Setup.${ext}
+  target:
+    - target: nsis
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  installerIcon: assets/starmap-icon.ico
+  uninstallerIcon: assets/starmap-icon.ico
+  installerHeaderIcon: assets/starmap-icon.ico

@@ -280,6 +280,7 @@ export interface SvpApiBridge {
     audioBitrateKbps?: number;
   }>;
   onMenuAction?: (cb: (action: string) => void) => () => void;
+  openStarMap?: () => Promise<{ ok: boolean }>;
 }
 
 declare global {

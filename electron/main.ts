@@ -270,7 +270,9 @@ function createMainWindow() {
           { label: '关闭输出', accelerator: 'CmdOrCtrl+Alt+O', click: () => sendAct('out.disable') },
           { type: 'separator' },
           { label: '导出屏幕截图…', click: () => sendAct('out.cap_screen') },
-          { label: '导出舞台截图…', click: () => sendAct('out.cap_stage') }
+          { label: '导出舞台截图…', click: () => sendAct('out.cap_stage') },
+          { type: 'separator' },
+          { label: 'SVP StarMap Studio 对位图…', click: () => sendAct('out.starmap') }
         ]
       },
       {
@@ -923,8 +925,94 @@ ipcMain.handle('svp:extract-thumb', async (_e, filePath: string) => {
   return { ok: false };
 });
 
+let starMapWindow: BrowserWindow | null = null;
+let starMapLastDir = '';
+
+function getStarMapLastDir(): string {
+  if (starMapLastDir && fs.existsSync(starMapLastDir)) return starMapLastDir;
+  return app.getPath('desktop');
+}
+
+ipcMain.handle('starmap:open-window', () => {
+  if (starMapWindow && !starMapWindow.isDestroyed()) {
+    if (starMapWindow.isMinimized()) starMapWindow.restore();
+    starMapWindow.focus();
+    return { ok: true };
+  }
+  const wa = screen.getPrimaryDisplay().workAreaSize;
+  starMapWindow = new BrowserWindow({
+    width: Math.min(1520, Math.max(1060, wa.width - 60)),
+    height: Math.min(920, Math.max(660, wa.height - 60)),
+    minWidth: 1024,
+    minHeight: 640,
+    backgroundColor: '#0b0e14',
+    title: 'SVP StarMap Studio',
+    icon: path.join(__dirname, '..', 'assets', 'starmap-icon.png'),
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'starmap-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      webSecurity: false
+    }
+  });
+  starMapWindow.setMenu(null);
+  const candidates = [
+    path.join(__dirname, '..', 'dist', 'starmap', 'index.html'),
+    path.join(__dirname, '..', 'public', 'starmap', 'index.html')
+  ];
+  const htmlFile = candidates.find((p) => fs.existsSync(p)) || candidates[0];
+  starMapWindow.loadFile(htmlFile);
+  starMapWindow.on('closed', () => {
+    starMapWindow = null;
+  });
+  return { ok: true };
+});
+
+ipcMain.handle('starmap:save-file', async (_e, payload: { title: string; defaultName: string; ext: string; dataBase64: string }) => {
+  try {
+    const extClean = (payload.ext || 'png').replace(/^\./, '');
+    const parentWin = (starMapWindow && !starMapWindow.isDestroyed()) ? starMapWindow : mainWindow;
+    const res = await dialog.showSaveDialog(parentWin || (undefined as unknown as BrowserWindow), {
+      title: payload.title || '保存文件',
+      defaultPath: path.join(getStarMapLastDir(), payload.defaultName || `StarMap.${extClean}`),
+      filters: [
+        { name: `${extClean.toUpperCase()} 文件`, extensions: [extClean] },
+        { name: '所有文件', extensions: ['*'] }
+      ]
+    });
+    if (res.canceled || !res.filePath) return { ok: false, canceled: true };
+    starMapLastDir = path.dirname(res.filePath);
+    fs.writeFileSync(res.filePath, Buffer.from(payload.dataBase64, 'base64'));
+    return { ok: true, filePath: res.filePath };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  }
+});
+
+ipcMain.handle('starmap:save-files-to-dir', async (_e, payload: { title: string; files: Array<{ name: string; dataBase64: string }> }) => {
+  try {
+    const parentWin = (starMapWindow && !starMapWindow.isDestroyed()) ? starMapWindow : mainWindow;
+    const res = await dialog.showOpenDialog(parentWin || (undefined as unknown as BrowserWindow), {
+      title: payload.title || '选择保存目录',
+      defaultPath: getStarMapLastDir(),
+      properties: ['openDirectory', 'createDirectory']
+    });
+    if (res.canceled || !res.filePaths || !res.filePaths[0]) return { ok: false, canceled: true };
+    const dirPath = res.filePaths[0];
+    starMapLastDir = dirPath;
+    for (const f of payload.files || []) {
+      fs.writeFileSync(path.join(dirPath, f.name), Buffer.from(f.dataBase64, 'base64'));
+    }
+    return { ok: true, dirPath };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  }
+});
+
 ipcMain.handle('svp:confirm-quit', () => {
   allowQuit = true;
+  if (starMapWindow && !starMapWindow.isDestroyed()) starMapWindow.close();
   closeAllOutputWindows();
   stopNativeEngineProcess();
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();

@@ -8,6 +8,7 @@ files:
   - dist-electron/**/*
   - assets/icon.png
   - assets/icon.ico
+  - assets/starmap-icon.png
   - package.json
 asarUnpack:
   - "node_modules/ffmpeg-static/**"

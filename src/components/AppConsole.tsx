@@ -2935,7 +2935,9 @@ export const AppConsole: React.FC = () => {
         { text: tr(lang, 'out.disable'), shortcut: isMac ? '⌘⌥O' : 'Ctrl+Alt+O', fn: () => handleToggleOutputs(false) },
         { divider: true },
         { text: tr(lang, 'out.cap_screen'), fn: handleExportScreenScreenshot },
-        { text: tr(lang, 'out.cap_stage'), fn: handleExportStageScreenshot }
+        { text: tr(lang, 'out.cap_stage'), fn: handleExportStageScreenshot },
+        { divider: true },
+        { text: 'SVP StarMap Studio 对位图…', fn: () => { window.svpApi?.openStarMap?.(); } }
       ]
     },
     {
@@ -3018,6 +3020,7 @@ export const AppConsole: React.FC = () => {
       case 'out.disable': handleToggleOutputs(false); break;
       case 'out.cap_screen': handleExportScreenScreenshot(); break;
       case 'out.cap_stage': handleExportStageScreenshot(); break;
+      case 'out.starmap': window.svpApi?.openStarMap?.(); break;
       case 'help.prefs': setPrefTab('general'); setModal('prefs'); break;
       case 'help.about': showToastMsg('Stage Visual Player 3.0 · Native C++ Engine · Chen Xing'); break;
     }
@@ -3225,6 +3228,13 @@ export const AppConsole: React.FC = () => {
             <img src={logoImg} alt="SVP" className="w-[24px] h-[24px] rounded-md object-contain pointer-events-none shrink-0" />
             <span className="text-[14px] font-bold tracking-wide whitespace-nowrap" style={{ color: '#f8fafc' }}>Stage Visual Player</span>
             <span className="mono text-[10px] font-bold px-1.5 py-0.5 rounded border" style={{ background: 'rgba(56,152,236,0.16)', borderColor: 'rgba(56,152,236,0.32)', color: '#7dd3fc' }}>3.0</span>
+            <button
+              onClick={() => window.svpApi?.openStarMap?.()}
+              title="打开内置 SVP StarMap Studio 对位图工作室"
+              className="app-no-drag ml-1 px-2 py-0.5 rounded text-[11px] font-semibold border transition-colors hover:brightness-110 whitespace-nowrap"
+              style={{ background: 'rgba(59,130,246,0.18)', borderColor: 'rgba(59,130,246,0.42)', color: '#93c5fd' }}>
+              ✦ StarMap 对位
+            </button>
           </div>
 
           {!isMac && (

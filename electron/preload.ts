@@ -62,7 +62,8 @@ const svpApi = {
     const listener = (_e: Electron.IpcRendererEvent, action: string) => cb(action);
     ipcRenderer.on('svp:menu-action', listener);
     return () => ipcRenderer.removeListener('svp:menu-action', listener);
-  }
+  },
+  openStarMap: () => ipcRenderer.invoke('starmap:open-window')
 };
 
 contextBridge.exposeInMainWorld('svpApi', svpApi);

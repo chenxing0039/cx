@@ -113,3 +113,22 @@ jobs:
           name: SVP-3.0-macOS-Intel-x64-DMG
           path: |
             release/*.dmg
+
+  build-starmap-windows:
+    name: SVP StarMap Studio 1.0 — Windows x64 Standalone Installer (NSIS Setup .exe)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install
+      - run: npm run build:renderer && npm run build:electron
+      - name: Package SVP StarMap Studio 1.0 Windows x64 Installer
+        run: npx electron-builder --config electron-builder-starmap.yml --win --x64 --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SVP-StarMap-Studio-1.0-Windows-x64-Setup
+          path: |
+            release-starmap/*.exe
+
