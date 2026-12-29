@@ -3020,11 +3020,46 @@ export const AppConsole: React.FC = () => {
       case 'out.disable': handleToggleOutputs(false); break;
       case 'out.cap_screen': handleExportScreenScreenshot(); break;
       case 'out.cap_stage': handleExportStageScreenshot(); break;
-      case 'out.starmap': window.svpApi?.openStarMap?.(); break;
+      case 'out.starmap': handleLaunchStarMap(); break;
       case 'help.prefs': setPrefTab('general'); setModal('prefs'); break;
       case 'help.about': showToastMsg('Stage Visual Player 3.0 · Native C++ Engine · Chen Xing'); break;
     }
   };
+
+  const handleLaunchStarMap = async () => {
+    const res = await window.svpApi?.openStarMap?.();
+    if (res && res.notFound) {
+      showToastMsg('未检测到本机安装的 SVP StarMap Studio 独立版');
+    }
+  };
+
+  useEffect(() => {
+    window.svpApi?.syncBridgeLayout?.({
+      projectName,
+      screens: screens.map((s) => ({ id: s.id, name: s.name, x: s.x, y: s.y, w: s.w, h: s.h })),
+      layers: layers.map((l) => ({ id: l.id, name: l.name, kind: l.kind, x: l.x, y: l.y, w: l.w, h: l.h }))
+    });
+  }, [projectName, screens, layers]);
+
+  const bridgeImportRef = useRef<(item: { name: string; filePath: string }) => void>(() => {});
+  bridgeImportRef.current = async (item) => {
+    try {
+      const res = await window.svpApi?.probeDroppedPaths([item.filePath]);
+      if (res && res.files && res.files.length) {
+        const added = buildMediaItems(res.files);
+        if (added.length) {
+          setUserMedia((prev) => [...added, ...prev]);
+          enrichMediaMetadata(added);
+          showToastMsg(`已从 StarMap 接收对位图：${item.name}`);
+        }
+      }
+    } catch { /* ignore */ }
+  };
+  useEffect(() => {
+    const unsub = window.svpApi?.onBridgeImportMedia?.((item) => bridgeImportRef.current(item));
+    return () => { unsub?.(); };
+  }, []);
+
   useEffect(() => {
     const unsub = window.svpApi?.onMenuAction?.((act) => menuActionRef.current(act));
     return () => { unsub?.(); };
@@ -3229,8 +3264,8 @@ export const AppConsole: React.FC = () => {
             <span className="text-[14px] font-bold tracking-wide whitespace-nowrap" style={{ color: '#f8fafc' }}>Stage Visual Player</span>
             <span className="mono text-[10px] font-bold px-1.5 py-0.5 rounded border" style={{ background: 'rgba(56,152,236,0.16)', borderColor: 'rgba(56,152,236,0.32)', color: '#7dd3fc' }}>3.0</span>
             <button
-              onClick={() => window.svpApi?.openStarMap?.()}
-              title="打开内置 SVP StarMap Studio 对位图工作室"
+              onClick={handleLaunchStarMap}
+              title="启动独立版 SVP StarMap Studio 对位图工作室"
               className="app-no-drag ml-1 px-2 py-0.5 rounded text-[11px] font-semibold border transition-colors hover:brightness-110 whitespace-nowrap"
               style={{ background: 'rgba(59,130,246,0.18)', borderColor: 'rgba(59,130,246,0.42)', color: '#93c5fd' }}>
               ✦ StarMap 对位

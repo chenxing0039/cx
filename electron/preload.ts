@@ -63,7 +63,13 @@ const svpApi = {
     ipcRenderer.on('svp:menu-action', listener);
     return () => ipcRenderer.removeListener('svp:menu-action', listener);
   },
-  openStarMap: () => ipcRenderer.invoke('starmap:open-window')
+  openStarMap: () => ipcRenderer.invoke('starmap:launch-external'),
+  syncBridgeLayout: (layout: unknown) => ipcRenderer.send('svp:bridge-sync-layout', layout),
+  onBridgeImportMedia: (cb: (item: { name: string; filePath: string }) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, data: { name: string; filePath: string }) => cb(data);
+    ipcRenderer.on('svp:bridge-import-media', listener);
+    return () => ipcRenderer.removeListener('svp:bridge-import-media', listener);
+  }
 };
 
 contextBridge.exposeInMainWorld('svpApi', svpApi);

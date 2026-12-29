@@ -3,6 +3,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 
 let mainWin: BrowserWindow | null = null;
+let allowClose = false;
 let lastSaveDir = '';
 
 function getLastDir(): string {
@@ -41,6 +42,13 @@ function createStarMapWindow() {
   const htmlFile = candidates.find((p) => fs.existsSync(p)) || candidates[0];
   mainWin.loadFile(htmlFile);
 
+  mainWin.on('close', (e) => {
+    if (!allowClose && mainWin && !mainWin.isDestroyed()) {
+      e.preventDefault();
+      mainWin.webContents.send('starmap:request-close');
+    }
+  });
+
   mainWin.on('closed', () => {
     mainWin = null;
   });
@@ -49,7 +57,7 @@ function createStarMapWindow() {
 ipcMain.handle('starmap:save-file', async (_e, payload: { title: string; defaultName: string; ext: string; dataBase64: string }) => {
   try {
     const extClean = (payload.ext || 'png').replace(/^\./, '');
-    const res = await dialog.showSaveDialog(mainWin || undefined as unknown as BrowserWindow, {
+    const res = await dialog.showSaveDialog(mainWin || (undefined as unknown as BrowserWindow), {
       title: payload.title || '保存文件',
       defaultPath: path.join(getLastDir(), payload.defaultName || `StarMap.${extClean}`),
       filters: [
@@ -68,7 +76,7 @@ ipcMain.handle('starmap:save-file', async (_e, payload: { title: string; default
 
 ipcMain.handle('starmap:save-files-to-dir', async (_e, payload: { title: string; files: Array<{ name: string; dataBase64: string }> }) => {
   try {
-    const res = await dialog.showOpenDialog(mainWin || undefined as unknown as BrowserWindow, {
+    const res = await dialog.showOpenDialog(mainWin || (undefined as unknown as BrowserWindow), {
       title: payload.title || '选择保存目录',
       defaultPath: getLastDir(),
       properties: ['openDirectory', 'createDirectory']
@@ -83,6 +91,72 @@ ipcMain.handle('starmap:save-files-to-dir', async (_e, payload: { title: string;
   } catch (err) {
     return { ok: false, error: String(err) };
   }
+});
+
+ipcMain.handle('starmap:save-project', async (_e, payload: { filePath?: string | null; defaultName: string; data: string }) => {
+  try {
+    let targetPath = payload.filePath || '';
+    if (!targetPath) {
+      const def = (payload.defaultName || '未命名工程.starmap').endsWith('.starmap')
+        ? payload.defaultName
+        : `${payload.defaultName}.starmap`;
+      const res = await dialog.showSaveDialog(mainWin || (undefined as unknown as BrowserWindow), {
+        title: '保存 StarMap 工程',
+        defaultPath: path.join(getLastDir(), def),
+        filters: [
+          { name: 'SVP StarMap 工程 (*.starmap)', extensions: ['starmap'] },
+          { name: 'JSON 文件', extensions: ['json'] }
+        ]
+      });
+      if (res.canceled || !res.filePath) return { ok: false, canceled: true };
+      targetPath = res.filePath;
+    }
+    lastSaveDir = path.dirname(targetPath);
+    fs.writeFileSync(targetPath, payload.data, 'utf8');
+    return { ok: true, filePath: targetPath };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  }
+});
+
+ipcMain.handle('starmap:open-project', async () => {
+  try {
+    const res = await dialog.showOpenDialog(mainWin || (undefined as unknown as BrowserWindow), {
+      title: '打开 StarMap 工程',
+      defaultPath: getLastDir(),
+      properties: ['openFile'],
+      filters: [
+        { name: 'SVP StarMap 工程 (*.starmap)', extensions: ['starmap', 'json'] }
+      ]
+    });
+    if (res.canceled || !res.filePaths || !res.filePaths[0]) return { ok: false, canceled: true };
+    const filePath = res.filePaths[0];
+    lastSaveDir = path.dirname(filePath);
+    const data = fs.readFileSync(filePath, 'utf8');
+    return { ok: true, filePath, data };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  }
+});
+
+ipcMain.handle('starmap:ask-unsaved-close', async (_e, projectName: string) => {
+  const res = await dialog.showMessageBox(mainWin || (undefined as unknown as BrowserWindow), {
+    type: 'warning',
+    title: '保存更改',
+    message: `工程「${projectName || '未命名工程.starmap'}」尚未保存，是否在关闭前保存？`,
+    buttons: ['保存并关闭', '不保存直接关闭', '取消'],
+    defaultId: 0,
+    cancelId: 2
+  });
+  if (res.response === 0) return 'save';
+  if (res.response === 1) return 'discard';
+  return 'cancel';
+});
+
+ipcMain.handle('starmap:confirm-close', () => {
+  allowClose = true;
+  if (mainWin && !mainWin.isDestroyed()) mainWin.close();
+  else app.quit();
 });
 
 app.whenReady().then(() => {

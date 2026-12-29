@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, screen, shell } from 'electron';
 import * as path from 'path';
 import * as fs from 'fs';
+import * as http from 'http';
 import * as dgram from 'dgram';
 import * as crypto from 'crypto';
 import { execFile, spawn, ChildProcess } from 'child_process';
@@ -423,6 +424,7 @@ app.whenReady().then(() => {
   }
 
   createMainWindow();
+  startSvpBridgeServer();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
@@ -925,94 +927,101 @@ ipcMain.handle('svp:extract-thumb', async (_e, filePath: string) => {
   return { ok: false };
 });
 
-let starMapWindow: BrowserWindow | null = null;
-let starMapLastDir = '';
+// ===================== DECOUPLED LOCAL SVP BRIDGE (127.0.0.1:19420) =====================
+let svpBridgeServer: http.Server | null = null;
+let latestBridgeLayout: Record<string, unknown> = { projectName: '未命名演出工程', screens: [], layers: [] };
 
-function getStarMapLastDir(): string {
-  if (starMapLastDir && fs.existsSync(starMapLastDir)) return starMapLastDir;
-  return app.getPath('desktop');
+ipcMain.on('svp:bridge-sync-layout', (_e, layout: Record<string, unknown>) => {
+  if (layout && typeof layout === 'object') latestBridgeLayout = layout;
+});
+
+function startSvpBridgeServer() {
+  if (svpBridgeServer) return;
+  try {
+    svpBridgeServer = http.createServer((req, res) => {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
+
+      if (req.method === 'GET' && req.url === '/api/ping') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, app: 'Stage Visual Player', version: '3.0.0' }));
+        return;
+      }
+
+      if (req.method === 'GET' && req.url === '/api/layout') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, ...latestBridgeLayout }));
+        return;
+      }
+
+      if (req.method === 'POST' && req.url === '/api/media/import') {
+        const chunks: Buffer[] = [];
+        let total = 0;
+        req.on('data', (chunk: Buffer) => {
+          total += chunk.length;
+          if (total <= 120 * 1024 * 1024) chunks.push(chunk);
+        });
+        req.on('end', () => {
+          try {
+            const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { name?: string; dataBase64?: string };
+            if (!body.dataBase64) { res.writeHead(400); res.end(JSON.stringify({ ok: false })); return; }
+            const dir = path.join(app.getPath('userData'), 'starmap-media');
+            fs.mkdirSync(dir, { recursive: true });
+            const rawName = (body.name || `StarMap_${Date.now()}.png`).replace(/[<>:"/\\|?*]+/g, '_');
+            const finalName = rawName.toLowerCase().endsWith('.png') ? rawName : `${rawName}.png`;
+            const filePath = path.join(dir, finalName);
+            fs.writeFileSync(filePath, Buffer.from(body.dataBase64, 'base64'));
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('svp:bridge-import-media', { name: finalName, filePath });
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: true, filePath }));
+          } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: String(err) }));
+          }
+        });
+        return;
+      }
+
+      res.writeHead(404);
+      res.end('Not Found');
+    });
+    svpBridgeServer.on('error', () => { /* ignore port-in-use */ });
+    svpBridgeServer.listen(19420, '127.0.0.1');
+  } catch { /* ignore */ }
 }
 
-ipcMain.handle('starmap:open-window', () => {
-  if (starMapWindow && !starMapWindow.isDestroyed()) {
-    if (starMapWindow.isMinimized()) starMapWindow.restore();
-    starMapWindow.focus();
+ipcMain.handle('starmap:launch-external', () => {
+  const candidates: string[] = [];
+  if (process.platform === 'win32') {
+    const localApp = process.env.LOCALAPPDATA || '';
+    const progFiles = process.env.ProgramFiles || 'C:\\Program Files';
+    if (localApp) candidates.push(path.join(localApp, 'Programs', 'SVP StarMap Studio', 'SVP StarMap Studio.exe'));
+    candidates.push(path.join(progFiles, 'SVP StarMap Studio', 'SVP StarMap Studio.exe'));
+  } else if (process.platform === 'darwin') {
+    candidates.push('/Applications/SVP StarMap Studio.app');
+  }
+  const found = candidates.find((p) => p && fs.existsSync(p));
+  if (!found) return { ok: false, notFound: true };
+  try {
+    if (process.platform === 'darwin') {
+      shell.openPath(found);
+    } else {
+      const child = spawn(found, [], { detached: true, stdio: 'ignore' });
+      child.unref();
+    }
     return { ok: true };
-  }
-  const wa = screen.getPrimaryDisplay().workAreaSize;
-  starMapWindow = new BrowserWindow({
-    width: Math.min(1520, Math.max(1060, wa.width - 60)),
-    height: Math.min(920, Math.max(660, wa.height - 60)),
-    minWidth: 1024,
-    minHeight: 640,
-    backgroundColor: '#0b0e14',
-    title: 'SVP StarMap Studio',
-    icon: path.join(__dirname, '..', 'assets', 'starmap-icon.png'),
-    autoHideMenuBar: true,
-    webPreferences: {
-      preload: path.join(__dirname, 'starmap-preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      webSecurity: false
-    }
-  });
-  starMapWindow.setMenu(null);
-  const candidates = [
-    path.join(__dirname, '..', 'dist', 'starmap', 'index.html'),
-    path.join(__dirname, '..', 'public', 'starmap', 'index.html')
-  ];
-  const htmlFile = candidates.find((p) => fs.existsSync(p)) || candidates[0];
-  starMapWindow.loadFile(htmlFile);
-  starMapWindow.on('closed', () => {
-    starMapWindow = null;
-  });
-  return { ok: true };
-});
-
-ipcMain.handle('starmap:save-file', async (_e, payload: { title: string; defaultName: string; ext: string; dataBase64: string }) => {
-  try {
-    const extClean = (payload.ext || 'png').replace(/^\./, '');
-    const parentWin = (starMapWindow && !starMapWindow.isDestroyed()) ? starMapWindow : mainWindow;
-    const res = await dialog.showSaveDialog(parentWin || (undefined as unknown as BrowserWindow), {
-      title: payload.title || '保存文件',
-      defaultPath: path.join(getStarMapLastDir(), payload.defaultName || `StarMap.${extClean}`),
-      filters: [
-        { name: `${extClean.toUpperCase()} 文件`, extensions: [extClean] },
-        { name: '所有文件', extensions: ['*'] }
-      ]
-    });
-    if (res.canceled || !res.filePath) return { ok: false, canceled: true };
-    starMapLastDir = path.dirname(res.filePath);
-    fs.writeFileSync(res.filePath, Buffer.from(payload.dataBase64, 'base64'));
-    return { ok: true, filePath: res.filePath };
-  } catch (err) {
-    return { ok: false, error: String(err) };
-  }
-});
-
-ipcMain.handle('starmap:save-files-to-dir', async (_e, payload: { title: string; files: Array<{ name: string; dataBase64: string }> }) => {
-  try {
-    const parentWin = (starMapWindow && !starMapWindow.isDestroyed()) ? starMapWindow : mainWindow;
-    const res = await dialog.showOpenDialog(parentWin || (undefined as unknown as BrowserWindow), {
-      title: payload.title || '选择保存目录',
-      defaultPath: getStarMapLastDir(),
-      properties: ['openDirectory', 'createDirectory']
-    });
-    if (res.canceled || !res.filePaths || !res.filePaths[0]) return { ok: false, canceled: true };
-    const dirPath = res.filePaths[0];
-    starMapLastDir = dirPath;
-    for (const f of payload.files || []) {
-      fs.writeFileSync(path.join(dirPath, f.name), Buffer.from(f.dataBase64, 'base64'));
-    }
-    return { ok: true, dirPath };
-  } catch (err) {
-    return { ok: false, error: String(err) };
+  } catch {
+    return { ok: false, notFound: true };
   }
 });
 
 ipcMain.handle('svp:confirm-quit', () => {
   allowQuit = true;
-  if (starMapWindow && !starMapWindow.isDestroyed()) starMapWindow.close();
+  if (svpBridgeServer) { try { svpBridgeServer.close(); } catch { /* ignore */ } svpBridgeServer = null; }
   closeAllOutputWindows();
   stopNativeEngineProcess();
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();

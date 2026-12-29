@@ -5,10 +5,11 @@ directories:
   output: release
 files:
   - dist/**/*
+  - "!dist/starmap/**/*"
   - dist-electron/**/*
+  - "!dist-electron/starmap-*"
   - assets/icon.png
   - assets/icon.ico
-  - assets/starmap-icon.png
   - package.json
 asarUnpack:
   - "node_modules/ffmpeg-static/**"
